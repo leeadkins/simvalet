@@ -163,6 +163,38 @@ class TestCLIAndMCPBridge(unittest.TestCase):
                 if stream:
                     stream.close()
 
+    def test_symlinked_bin_wrappers_work_from_outside_repo(self) -> None:
+        sym_dir = Path(self.tmp.name) / "fake_local_bin"
+        sym_dir.mkdir(parents=True, exist_ok=True)
+        sym_cli = sym_dir / "simvalet"
+        sym_daemon = sym_dir / "simvaletd"
+        sym_cli.symlink_to(REPO_ROOT / "bin" / "simvalet")
+        sym_daemon.symlink_to(REPO_ROOT / "bin" / "simvaletd")
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        p_cli = subprocess.run(
+            [str(sym_cli), "--version"],
+            cwd=str(sym_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(p_cli.returncode, 0, p_cli.stderr)
+        self.assertIn("simvalet ", p_cli.stdout)
+
+        p_daemon = subprocess.run(
+            [str(sym_daemon), "--help"],
+            cwd=str(sym_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(p_daemon.returncode, 0, p_daemon.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

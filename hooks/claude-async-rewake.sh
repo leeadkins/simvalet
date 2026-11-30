@@ -29,7 +29,13 @@ set -euo pipefail
 
 HOOK_INPUT="$(cat)"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 SIMVALET_BIN="${SIMVALET_BIN:-$SCRIPT_DIR/../bin/simvalet}"
 PYTHON_BIN="${SIMVALET_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
 
