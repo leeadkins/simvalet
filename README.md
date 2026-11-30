@@ -141,7 +141,9 @@ All runtime state lives outside every git repository in `~/Library/Application S
 
 - `state.db` — SQLite WAL store (`devices`, `tickets`, `leases`, `affinity`)
 - `simvalet.sock` — Unix domain socket (`0600`)
-- `config.toml` — Daemon settings (`max_booted_devices = 3`, `max_concurrent_boots = 1`, `memory_pressure_min_free_pct = 25`, `default_lease_ttl_sec = 900`, `default_claim_deadline_sec = 120`, `idle_shutdown_grace_sec = 60`, optional `default_bundle_id`, `readiness_command`, `simslim_profile`)
+- `config.toml` — Daemon settings (`max_booted_devices = 3`, `max_concurrent_boots = 1`, `memory_pressure_min_free_pct = 25`, `default_lease_ttl_sec = 900`, `default_claim_deadline_sec = 120`, `idle_shutdown_policy = "owned"` [`"owned"` | `"never"` | `"all_pool"`], `idle_shutdown_grace_sec = 60`, optional `default_bundle_id`, `readiness_command`, `simslim_profile`)
+
+By default (`idle_shutdown_policy = "owned"`), `simvalet` only auto-shuts down idle pool simulators that `simvalet` itself booted; simulators you booted manually are left running. Set `idle_shutdown_policy = "never"` to disable automatic idle shutdown completely, or `"all_pool"` to shut down any idle registered pool device after the grace period.
 - `simvaletd.lock`, `simvaletd.pid`, `simvaletd.log`
 - `waiters/<ticket_id>.json`
 

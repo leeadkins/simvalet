@@ -354,6 +354,129 @@ wait
         finally:
             harness.stop()
 
+    def test_idle_shutdown_policy_owned_never_and_all_pool(self) -> None:
+        from simvalet.config import load_config
+
+        # 1. Invalid idle_shutdown_policy in config.toml raises SimvaletConfigError
+        bad_paths = SimvaletPaths(self.root / "bad_policy")
+        bad_paths.ensure_dirs()
+        bad_paths.config_path.write_text('idle_shutdown_policy = "bogus"\n', encoding="utf-8")
+        with self.assertRaises(SimvaletConfigError):
+            load_config(bad_paths, create_default=False)
+
+        # 2. Default policy ("owned"):
+        #    - POOL-MANUAL is ALREADY Booted before simvalet touches it (booted_by_simvalet=False)
+        #    - POOL-OWNED starts Shutdown, gets booted by simvalet (booted_by_simvalet=True)
+        #    After both are leased & released and idle grace (0s) elapses:
+        #    - POOL-OWNED IS shut down by simvalet
+        #    - POOL-MANUAL is NEVER shut down!
+        paths = SimvaletPaths(self.root / "owned_home")
+        simctl = ControlledSimctl(
+            [
+                SimDevice("POOL-MANUAL", "ManualSim", "iOS-27-2", "Booted", True),
+                SimDevice("POOL-OWNED", "OwnedSim", "iOS-27-2", "Shutdown", True),
+            ],
+            boot_delay=0.02,
+        )
+        cfg = SimvaletConfig(
+            sweeper_interval_sec=0.2,
+            idle_shutdown_policy="owned",
+            idle_shutdown_grace_sec=0,
+        )
+        harness = DaemonHarness(paths, cfg, simctl)
+        harness.start()
+        try:
+            send_request(paths.socket_path, "pool_add", {"udid": "POOL-MANUAL", "tags": ["staging"]})
+            send_request(paths.socket_path, "pool_add", {"udid": "POOL-OWNED", "tags": ["staging"]})
+
+            # Lease both (POOL-MANUAL was already booted -> needs_boot=False; POOL-OWNED -> needs_boot=True)
+            j1 = send_request(paths.socket_path, "join", {"pinned_udid": "POOL-MANUAL", "auto_claim": True, "wake_kind": "none"})["result"]
+            j2 = send_request(paths.socket_path, "join", {"pinned_udid": "POOL-OWNED", "auto_claim": True, "wake_kind": "none"})["result"]
+
+            def _wait_claimed(tid: str) -> Dict[str, Any]:
+                dl = time.monotonic() + 4.0
+                while time.monotonic() < dl:
+                    st = send_request(paths.socket_path, "status", {"id": tid})["result"]
+                    if st["ticket"]["state"] == "claimed":
+                        return st["lease"]
+                    time.sleep(0.05)
+                raise AssertionError(f"Ticket {tid} never claimed")
+
+            l1 = _wait_claimed(j1["ticket_id"])
+            l2 = _wait_claimed(j2["ticket_id"])
+
+            # Verify ownership flags in list output
+            devs = {d["udid"]: d for d in send_request(paths.socket_path, "list", {})["result"]["devices"]}
+            self.assertFalse(devs["POOL-MANUAL"]["booted_by_simvalet"])
+            self.assertTrue(devs["POOL-OWNED"]["booted_by_simvalet"])
+
+            # Release both and let sweeper run multiple ticks past 0s grace
+            send_request(paths.socket_path, "release", {"lease_id": l1["id"], "fence_token": l1["fence_token"]})
+            send_request(paths.socket_path, "release", {"lease_id": l2["id"], "fence_token": l2["fence_token"]})
+            time.sleep(0.8)
+
+            self.assertIn("POOL-OWNED", simctl.shutdown_history)
+            self.assertNotIn("POOL-MANUAL", simctl.shutdown_history)
+            self.assertEqual(simctl.devices["POOL-OWNED"].state, "Shutdown")
+            self.assertEqual(simctl.devices["POOL-MANUAL"].state, "Booted")
+        finally:
+            harness.stop()
+
+        # 3. Policy "never": does NOT shut down even a simulator that simvalet itself booted
+        paths_never = SimvaletPaths(self.root / "never_home")
+        simctl_never = ControlledSimctl([SimDevice("POOL-N", "NeverSim", "iOS-27-2", "Shutdown", True)], boot_delay=0.02)
+        cfg_never = SimvaletConfig(sweeper_interval_sec=0.2, idle_shutdown_policy="never", idle_shutdown_grace_sec=0)
+        h_never = DaemonHarness(paths_never, cfg_never, simctl_never)
+        h_never.start()
+        try:
+            send_request(paths_never.socket_path, "pool_add", {"udid": "POOL-N", "tags": ["staging"]})
+            jn = send_request(paths_never.socket_path, "join", {"tags": ["staging"], "auto_claim": True, "wake_kind": "none"})["result"]
+            dl = time.monotonic() + 4.0
+            ln = None
+            while time.monotonic() < dl:
+                st = send_request(paths_never.socket_path, "status", {"id": jn["ticket_id"]})["result"]
+                if st["ticket"]["state"] == "claimed":
+                    ln = st["lease"]
+                    break
+                time.sleep(0.05)
+            assert ln is not None
+            send_request(paths_never.socket_path, "release", {"lease_id": ln["id"], "fence_token": ln["fence_token"]})
+            time.sleep(0.7)
+            self.assertEqual(simctl_never.shutdown_history, [])
+            self.assertEqual(simctl_never.devices["POOL-N"].state, "Booted")
+        finally:
+            h_never.stop()
+
+        # 4. Policy "all_pool": shuts down externally booted pool device after grace
+        paths_all = SimvaletPaths(self.root / "all_home")
+        simctl_all = ControlledSimctl([SimDevice("POOL-A", "AllSim", "iOS-27-2", "Booted", True)], boot_delay=0.02)
+        cfg_all = SimvaletConfig(
+            sweeper_interval_sec=0.2,
+            idle_reconcile_interval_sec=1.0,
+            idle_shutdown_policy="all_pool",
+            idle_shutdown_grace_sec=0,
+        )
+        h_all = DaemonHarness(paths_all, cfg_all, simctl_all)
+        h_all.start()
+        try:
+            send_request(paths_all.socket_path, "pool_add", {"udid": "POOL-A", "tags": ["staging"]})
+            ja = send_request(paths_all.socket_path, "join", {"tags": ["staging"], "auto_claim": True, "wake_kind": "none"})["result"]
+            dl = time.monotonic() + 4.0
+            la = None
+            while time.monotonic() < dl:
+                st = send_request(paths_all.socket_path, "status", {"id": ja["ticket_id"]})["result"]
+                if st["ticket"]["state"] == "claimed":
+                    la = st["lease"]
+                    break
+                time.sleep(0.05)
+            assert la is not None
+            send_request(paths_all.socket_path, "release", {"lease_id": la["id"], "fence_token": la["fence_token"]})
+            time.sleep(0.8)
+            self.assertIn("POOL-A", simctl_all.shutdown_history)
+            self.assertEqual(simctl_all.devices["POOL-A"].state, "Shutdown")
+        finally:
+            h_all.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

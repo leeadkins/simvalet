@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from ..models import Device, Lease, Ticket
 
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 class SimvaletError(Exception):
@@ -132,9 +132,14 @@ def _migrate_v2(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "tickets", "next_wake_retry_at", "INTEGER")
 
 
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    _add_column_if_missing(conn, "devices", "booted_by_simvalet", "INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS: Sequence[Tuple[int, Callable[[sqlite3.Connection], None]]] = (
     (1, _migrate_v1),
     (2, _migrate_v2),
+    (3, _migrate_v3),
 )
 
 
@@ -154,6 +159,7 @@ def row_to_device(row: sqlite3.Row) -> Device:
         idle_since=row["idle_since"],
         archived_at=row["archived_at"],
         retry_after=row["retry_after"],
+        booted_by_simvalet=bool(row["booted_by_simvalet"]),
     )
 
 

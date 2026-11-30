@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import TYPE_CHECKING, ContextManager, List, Optional, Sequence
+from typing import TYPE_CHECKING, ContextManager, List, Optional, Sequence, Set
 
 from ..models import Device
 from .schema import SimvaletError, row_to_device, tag_fingerprint
@@ -96,7 +96,7 @@ class DeviceStoreMixin:
             )
             if has_history:
                 conn.execute(
-                    "UPDATE devices SET enabled = 0, archived_at = ?, idle_since = NULL, retry_after = NULL WHERE udid = ?",
+                    "UPDATE devices SET enabled = 0, archived_at = ?, idle_since = NULL, retry_after = NULL, booted_by_simvalet = 0 WHERE udid = ?",
                     (ts, udid),
                 )
             else:
@@ -165,6 +165,27 @@ class DeviceStoreMixin:
     def set_device_idle_since(self, udid: str, idle_since: Optional[int]) -> None:
         with self.transaction() as conn:
             conn.execute("UPDATE devices SET idle_since = ? WHERE udid = ?", (idle_since, udid))
+
+    def set_device_booted_by_simvalet(self, udid: str, owned: bool) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE devices SET booted_by_simvalet = ? WHERE udid = ?",
+                (1 if owned else 0, udid),
+            )
+
+    def clear_stale_boot_ownership(self, booted_udids: Set[str]) -> None:
+        """Reset boot ownership and idle timer for pool devices that are no longer booted."""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT udid FROM devices WHERE archived_at IS NULL AND (booted_by_simvalet = 1 OR idle_since IS NOT NULL)"
+            ).fetchall()
+            stale = [str(r["udid"]) for r in rows if str(r["udid"]) not in booted_udids]
+            if stale:
+                placeholders = ",".join("?" for _ in stale)
+                conn.execute(
+                    f"UPDATE devices SET booted_by_simvalet = 0, idle_since = NULL WHERE udid IN ({placeholders})",
+                    tuple(stale),
+                )
 
     def get_device(self, udid: str, include_archived: bool = False) -> Optional[Device]:
         if include_archived:

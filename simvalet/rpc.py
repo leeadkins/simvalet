@@ -109,6 +109,7 @@ class RPCRouter:
             "host_booted_count": booted_count,
             "max_booted_devices": self.config.max_booted_devices,
             "max_concurrent_boots": self.config.max_concurrent_boots,
+            "idle_shutdown_policy": self.config.idle_shutdown_policy,
             "max_observed_concurrent_boots": self.scheduler.max_observed_concurrent_boots,
             "memory_pressure_free_pct": mem_free,
             "memory_guard_paused": self.scheduler.last_memory_guard_paused,
@@ -250,6 +251,7 @@ class RPCRouter:
             try:
                 await asyncio.to_thread(self.simctl.shutdown, lease.udid)
                 self.db.set_device_idle_since(lease.udid, None)
+                self.db.set_device_booted_by_simvalet(lease.udid, False)
                 did_shutdown = True
             except Exception as exc:
                 self.logger.warning(

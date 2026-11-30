@@ -25,6 +25,8 @@ except ModuleNotFoundError:  # Python 3.9-3.10
 DEFAULT_APP_SUPPORT_DIR = Path.home() / "Library" / "Application Support" / "simvalet"
 DEFAULT_BUNDLE_ID = ""
 DEFAULT_READINESS_RULE = "boot"
+VALID_IDLE_SHUTDOWN_POLICIES = ("owned", "never", "all_pool")
+DEFAULT_IDLE_SHUTDOWN_POLICY = "owned"
 
 
 class SimvaletConfigError(ValueError):
@@ -77,6 +79,7 @@ class SimvaletConfig:
     default_claim_deadline_sec: int = 120
     sweeper_interval_sec: float = 2.0
     idle_reconcile_interval_sec: float = 60.0
+    idle_shutdown_policy: str = DEFAULT_IDLE_SHUTDOWN_POLICY
     idle_shutdown_grace_sec: int = 60
     device_retry_cooldown_sec: int = 30
     wake_max_attempts: int = 3
@@ -94,6 +97,7 @@ class SimvaletConfig:
             "default_claim_deadline_sec": self.default_claim_deadline_sec,
             "sweeper_interval_sec": self.sweeper_interval_sec,
             "idle_reconcile_interval_sec": self.idle_reconcile_interval_sec,
+            "idle_shutdown_policy": self.idle_shutdown_policy,
             "idle_shutdown_grace_sec": self.idle_shutdown_grace_sec,
             "device_retry_cooldown_sec": self.device_retry_cooldown_sec,
             "wake_max_attempts": self.wake_max_attempts,
@@ -113,6 +117,7 @@ class SimvaletConfig:
             f"default_claim_deadline_sec = {self.default_claim_deadline_sec}\n"
             f"sweeper_interval_sec = {self.sweeper_interval_sec}\n"
             f"idle_reconcile_interval_sec = {self.idle_reconcile_interval_sec}\n"
+            f'idle_shutdown_policy = "{self.idle_shutdown_policy}"  # owned | never | all_pool\n'
             f"idle_shutdown_grace_sec = {self.idle_shutdown_grace_sec}\n"
             f"device_retry_cooldown_sec = {self.device_retry_cooldown_sec}\n"
             f"wake_max_attempts = {self.wake_max_attempts}\n"
@@ -242,6 +247,14 @@ def load_config(paths: SimvaletPaths, create_default: bool = True) -> SimvaletCo
                 raise SimvaletConfigError(
                     f"{paths.config_path}: '{attr}' must be a number"
                 ) from exc
+
+    if "idle_shutdown_policy" in data:
+        policy = str(data["idle_shutdown_policy"]).strip()
+        if policy not in VALID_IDLE_SHUTDOWN_POLICIES:
+            raise SimvaletConfigError(
+                f"{paths.config_path}: 'idle_shutdown_policy' must be one of {VALID_IDLE_SHUTDOWN_POLICIES}, got {policy!r}"
+            )
+        cfg.idle_shutdown_policy = policy
 
     for attr in (
         "default_bundle_id",

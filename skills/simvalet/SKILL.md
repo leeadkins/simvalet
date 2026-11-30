@@ -96,7 +96,7 @@ If `~/.agents/preferences/simulator-work.md` exists on the machine, check it bef
 
 ## Rules
 
-- Only explicitly registered devices are managed. Other simulators are untouched, but all booted simulators count against the boot cap (default `3`).
+- Only explicitly registered devices are managed. Other simulators are untouched, but all booted simulators count against the boot cap (default `3`). By default (`idle_shutdown_policy = "owned"`), `simvalet` only auto-shuts down idle devices it booted itself and leaves manually booted simulators running.
 - Cloning is an admin/provisioning operation only: `simvalet pool clone <SOURCE_UDID> --name ...`. Never clone on lease.
 - Readiness is credential-free. Never store or log credentials, tokens, or keychain values in `simvalet`.
 - `simslim` is optional and detected at runtime. Do not run `simslim on` or `simslim watch` on a leased device.

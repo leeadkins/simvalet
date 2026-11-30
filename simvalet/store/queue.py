@@ -156,7 +156,7 @@ class QueueStoreMixin:
             SELECT
               (SELECT 1 FROM leases WHERE released_at IS NULL LIMIT 1) IS NOT NULL
               OR (SELECT 1 FROM tickets WHERE state IN ('queued', 'preparing', 'ready') LIMIT 1) IS NOT NULL
-              OR (SELECT 1 FROM devices WHERE archived_at IS NULL AND idle_since IS NOT NULL LIMIT 1) IS NOT NULL
+              OR (SELECT 1 FROM devices WHERE archived_at IS NULL AND (idle_since IS NOT NULL OR booted_by_simvalet = 1) LIMIT 1) IS NOT NULL
             """
         ).fetchone()
         return bool(row and row[0])

@@ -27,6 +27,7 @@ class Device:
     idle_since: Optional[int] = None
     archived_at: Optional[int] = None
     retry_after: Optional[int] = None
+    booted_by_simvalet: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -44,6 +45,7 @@ class Device:
             "idle_since": self.idle_since,
             "archived_at": self.archived_at,
             "retry_after": self.retry_after,
+            "booted_by_simvalet": self.booted_by_simvalet,
         }
 
 

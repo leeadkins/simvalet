@@ -118,7 +118,18 @@ class BootScheduler:
     async def shutdown_idle_pool_device_if_needed(
         self, all_booted: Set[str], force_for_budget: bool = False
     ) -> Optional[str]:
-        """Shut down one idle registered pool device (NEVER unmanaged devices)."""
+        """Shut down one eligible idle registered pool device per `idle_shutdown_policy`.
+
+        Policies:
+        - "owned" (default): only shut down idle devices that simvalet itself booted.
+        - "never": never auto-shut down idle devices (explicit `release --shutdown` still works).
+        - "all_pool": shut down any idle registered pool device (never unmanaged devices).
+        """
+        self.db.clear_stale_boot_ownership(all_booted)
+        policy = self.config.idle_shutdown_policy
+        if policy == "never":
+            return None
+
         now = int(time.time())
         busy = self.db.get_busy_udids()
         pool_devices = self.db.list_devices()
@@ -126,6 +137,8 @@ class BootScheduler:
         candidates: List[Tuple[int, str]] = []
         for dev in pool_devices:
             if dev.udid not in all_booted or dev.udid in busy:
+                continue
+            if policy == "owned" and not dev.booted_by_simvalet:
                 continue
             idle_since = dev.idle_since
             if idle_since is None:
@@ -146,10 +159,14 @@ class BootScheduler:
         _, target_udid = candidates[0]
         try:
             self.logger.info(
-                "Shutting down idle pool device %s (force=%s)", target_udid, force_for_budget
+                "Shutting down idle pool device %s (policy=%s, force=%s)",
+                target_udid,
+                policy,
+                force_for_budget,
             )
             await asyncio.to_thread(self.simctl.shutdown, target_udid)
             self.db.set_device_idle_since(target_udid, None)
+            self.db.set_device_booted_by_simvalet(target_udid, False)
             return target_udid
         except Exception as exc:
             self.logger.warning("Failed to shut down idle device %s: %s", target_udid, exc)
@@ -163,6 +180,7 @@ class BootScheduler:
                 self.max_observed_concurrent_boots = self._active_boot_count
             try:
                 await asyncio.to_thread(self.simctl.boot, udid)
+                self.db.set_device_booted_by_simvalet(udid, True)
             except Exception as exc:
                 return False, f"boot failed: {exc}"
             finally:

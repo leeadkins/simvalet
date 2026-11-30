@@ -234,6 +234,7 @@ class TestStateDB(unittest.TestCase):
             self.assertEqual(dev.next_fence_token, 7)
             self.assertIsNone(dev.archived_at)
             self.assertIsNone(dev.retry_after)
+            self.assertFalse(dev.booted_by_simvalet)
         finally:
             migrated.close()
 
