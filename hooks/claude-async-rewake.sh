@@ -31,8 +31,9 @@ HOOK_INPUT="$(cat)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SIMVALET_BIN="${SIMVALET_BIN:-$SCRIPT_DIR/../bin/simvalet}"
+PYTHON_BIN="${SIMVALET_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
 
-PARSED="$(/usr/bin/python3 - "$HOOK_INPUT" <<'PY'
+PARSED="$("$PYTHON_BIN" - "$HOOK_INPUT" <<'PY'
 import json, re, sys
 
 raw = sys.argv[1] if len(sys.argv) > 1 else ""

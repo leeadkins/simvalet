@@ -110,19 +110,19 @@ class TestReadinessAndSimslim(unittest.TestCase):
 
         # Offline: available simulator passes without needing any app/DB schema
         ok_off = check_offline_readiness(simctl=self.simctl, udid="DEV-1")
-        self.assertTrue(ok_off["ready"])
-        self.assertEqual(ok_off["rule"], "boot")
+        self.assertTrue(ok_off.ready)
+        self.assertEqual(ok_off.rule, "boot")
 
         bad_off = check_offline_readiness(simctl=self.simctl, udid="DEV-UNAVAIL")
-        self.assertFalse(bad_off["ready"])
+        self.assertFalse(bad_off.ready)
 
         # Online: fails before boot, passes after bootstatus succeeds
         bad_on = check_online_readiness(simctl=self.simctl, udid="DEV-1")
-        self.assertFalse(bad_on["ready"])
+        self.assertFalse(bad_on.ready)
         self.simctl.boot("DEV-1")
         ok_on = check_online_readiness(simctl=self.simctl, udid="DEV-1")
-        self.assertTrue(ok_on["ready"])
-        self.assertTrue(ok_on["bootstatus_ok"])
+        self.assertTrue(ok_on.ready)
+        self.assertTrue(ok_on.bootstatus_ok)
 
     def test_optional_bundle_id_checks_install_and_clone_isolation(self) -> None:
         _populate_fake_app_fs(self.devices_dir, "INSTALLED", install_app=True)
@@ -133,12 +133,12 @@ class TestReadinessAndSimslim(unittest.TestCase):
         self.assertTrue(
             check_offline_readiness(
                 simctl=self.simctl, udid="INSTALLED", bundle_id=BUNDLE_ID, readiness_rule="app_installed"
-            )["ready"]
+            ).ready
         )
         self.assertFalse(
             check_offline_readiness(
                 simctl=self.simctl, udid="MISSING-APP", bundle_id=BUNDLE_ID, readiness_rule="app_installed"
-            )["ready"]
+            ).ready
         )
 
         # Online isolation guard catches stale source-UDID paths on un-reinstalled clones
@@ -153,9 +153,9 @@ class TestReadinessAndSimslim(unittest.TestCase):
         res = check_online_readiness(
             simctl=self.simctl, udid="CLONE-BAD", bundle_id=BUNDLE_ID, readiness_rule="app_installed"
         )
-        self.assertFalse(res["ready"])
-        self.assertFalse(res["container_isolation_ok"])
-        self.assertIn("isolation violation", res["error"])
+        self.assertFalse(res.ready)
+        self.assertFalse(res.container_isolation_ok)
+        self.assertIn("isolation violation", res.error or "")
 
     def test_optional_user_readiness_command_hook(self) -> None:
         self.simctl.add(SimDevice("READY-DEV", "Ready", "iOS-27-2", "Booted", True))
@@ -177,13 +177,13 @@ exit 1
         ok_res = check_online_readiness(
             simctl=self.simctl, udid="READY-DEV", readiness_command=str(hook)
         )
-        self.assertTrue(ok_res["ready"])
+        self.assertTrue(ok_res.ready)
 
         fail_res = check_online_readiness(
             simctl=self.simctl, udid="BLANK-DEV", readiness_command=str(hook)
         )
-        self.assertFalse(fail_res["ready"])
-        self.assertIn("device not signed in", fail_res["error"])
+        self.assertFalse(fail_res.ready)
+        self.assertIn("device not signed in", fail_res.error or "")
 
     def test_provisioning_clone_fixes_stale_paths_and_shuts_down(self) -> None:
         _populate_fake_app_fs(self.devices_dir, "SRC-1")

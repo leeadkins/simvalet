@@ -26,6 +26,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .models import ReadinessResult
 from .simctl import SimctlClient, SimctlError
 from .simslim import run_simslim_doctor
 
@@ -110,9 +111,7 @@ def run_readiness_command(
 
 
 def _should_check_bundle(bundle_id: str, readiness_rule: str) -> bool:
-    if not bundle_id:
-        return False
-    return readiness_rule not in ("boot", "boot_only")
+    return bool(bundle_id) and readiness_rule not in ("boot", "boot_only")
 
 
 def check_offline_readiness(
@@ -123,40 +122,37 @@ def check_offline_readiness(
     readiness_rule: str = "boot",
     readiness_command: str = "",
     simslim_profile: str = "",
-) -> Dict[str, Any]:
+) -> ReadinessResult:
     """Tier 1 offline readiness check (works on Shutdown or Booted devices)."""
-    checks: Dict[str, Any] = {
-        "tier": "offline",
-        "udid": udid,
-        "rule": readiness_rule or "boot",
-    }
-    if bundle_id:
-        checks["bundle_id"] = bundle_id
+    res = ReadinessResult(
+        tier="offline",
+        udid=udid,
+        rule=readiness_rule or "boot",
+        ready=False,
+        bundle_id=bundle_id or None,
+    )
 
     dev = simctl.get_device(udid)
     if not dev or not dev.is_available:
-        checks["ready"] = False
-        checks["error"] = f"Simulator {udid} is not available in simctl"
-        return checks
+        res.error = f"Simulator {udid} is not available in simctl"
+        return res
 
-    checks["device_name"] = dev.name
-    checks["runtime"] = dev.runtime
-    checks["state"] = dev.state
+    res.device_name = dev.name
+    res.runtime = dev.runtime
+    res.state = dev.state
 
-    if _should_check_bundle(bundle_id, readiness_rule):
+    if _should_check_bundle(bundle_id, res.rule):
         app_bundle = find_offline_app_bundle(simctl.devices_dir, udid, bundle_id)
-        checks["app_installed"] = app_bundle is not None
+        res.app_installed = app_bundle is not None
         if not app_bundle:
-            checks["ready"] = False
-            checks["error"] = f"App {bundle_id} is not installed on {udid}"
-            return checks
+            res.error = f"App {bundle_id} is not installed on {udid}"
+            return res
 
         data_container = find_offline_data_container(simctl.devices_dir, udid, bundle_id)
-        checks["data_container_present"] = data_container is not None
+        res.data_container_present = data_container is not None
         if not data_container:
-            checks["ready"] = False
-            checks["error"] = f"Data container for {bundle_id} not found on {udid}"
-            return checks
+            res.error = f"Data container for {bundle_id} not found on {udid}"
+            return res
 
     if readiness_command:
         cmd_res = run_readiness_command(
@@ -166,27 +162,25 @@ def check_offline_readiness(
             tier="offline",
             bundle_id=bundle_id,
         )
-        checks["readiness_command"] = cmd_res
+        res.readiness_command = cmd_res
         if not cmd_res.get("ok"):
-            checks["ready"] = False
-            checks["error"] = (
+            res.error = str(
                 cmd_res.get("stderr")
                 or cmd_res.get("stdout")
                 or cmd_res.get("error")
                 or f"readiness_command exited {cmd_res.get('returncode')}"
             )
-            return checks
+            return res
 
     simslim_res = run_simslim_doctor(udid, profile_path=simslim_profile or None)
-    checks["simslim"] = simslim_res
+    res.simslim = simslim_res
     if simslim_res.get("present") and not simslim_res.get("ok"):
-        checks["ready"] = False
-        checks["error"] = f"simslim doctor failed for {udid}: {simslim_res.get('stderr') or simslim_res.get('error')}"
-        return checks
+        res.error = f"simslim doctor failed for {udid}: {simslim_res.get('stderr') or simslim_res.get('error')}"
+        return res
 
-    checks["ready"] = True
-    checks["error"] = None
-    return checks
+    res.ready = True
+    res.error = None
+    return res
 
 
 def check_online_readiness(
@@ -197,46 +191,41 @@ def check_online_readiness(
     readiness_rule: str = "boot",
     readiness_command: str = "",
     simslim_profile: str = "",
-) -> Dict[str, Any]:
+) -> ReadinessResult:
     """Tier 2 online readiness check (booted device, run right before handoff)."""
-    checks: Dict[str, Any] = {
-        "tier": "online",
-        "udid": udid,
-        "rule": readiness_rule or "boot",
-    }
-    if bundle_id:
-        checks["bundle_id"] = bundle_id
+    res = ReadinessResult(
+        tier="online",
+        udid=udid,
+        rule=readiness_rule or "boot",
+        ready=False,
+        bundle_id=bundle_id or None,
+    )
 
     try:
         simctl.bootstatus(udid)
-        checks["bootstatus_ok"] = True
+        res.bootstatus_ok = True
     except SimctlError as exc:
-        checks["bootstatus_ok"] = False
-        checks["ready"] = False
-        checks["error"] = str(exc)
-        return checks
+        res.bootstatus_ok = False
+        res.error = str(exc)
+        return res
 
-    if _should_check_bundle(bundle_id, readiness_rule):
+    if _should_check_bundle(bundle_id, res.rule):
         try:
             app_path = simctl.get_app_container(udid, bundle_id, "app")
             data_path = simctl.get_app_container(udid, bundle_id, "data")
         except SimctlError as exc:
-            checks["ready"] = False
-            checks["error"] = str(exc)
-            return checks
+            res.error = str(exc)
+            return res
 
-        # Generic container-isolation guard: catches stale source-UDID paths on freshly cloned simulators
         expected_segment = f"/Devices/{udid}/"
-        app_isolated = expected_segment in app_path
-        data_isolated = expected_segment in data_path
-        checks["container_isolation_ok"] = app_isolated and data_isolated
-        if not (app_isolated and data_isolated):
-            checks["ready"] = False
-            checks["error"] = (
+        isolated = expected_segment in app_path and expected_segment in data_path
+        res.container_isolation_ok = isolated
+        if not isolated:
+            res.error = (
                 f"Container isolation violation on {udid}: app/data container paths do not belong to /Devices/{udid}/ "
                 "(likely an un-reinstalled simctl clone)"
             )
-            return checks
+            return res
 
     if readiness_command:
         cmd_res = run_readiness_command(
@@ -246,24 +235,22 @@ def check_online_readiness(
             tier="online",
             bundle_id=bundle_id,
         )
-        checks["readiness_command"] = cmd_res
+        res.readiness_command = cmd_res
         if not cmd_res.get("ok"):
-            checks["ready"] = False
-            checks["error"] = (
+            res.error = str(
                 cmd_res.get("stderr")
                 or cmd_res.get("stdout")
                 or cmd_res.get("error")
                 or f"readiness_command exited {cmd_res.get('returncode')}"
             )
-            return checks
+            return res
 
     simslim_res = run_simslim_doctor(udid, profile_path=simslim_profile or None)
-    checks["simslim"] = simslim_res
+    res.simslim = simslim_res
     if simslim_res.get("present") and not simslim_res.get("ok"):
-        checks["ready"] = False
-        checks["error"] = f"simslim doctor failed for {udid}: {simslim_res.get('stderr') or simslim_res.get('error')}"
-        return checks
+        res.error = f"simslim doctor failed for {udid}: {simslim_res.get('stderr') or simslim_res.get('error')}"
+        return res
 
-    checks["ready"] = True
-    checks["error"] = None
-    return checks
+    res.ready = True
+    res.error = None
+    return res

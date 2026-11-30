@@ -261,9 +261,9 @@ def provision_clone(
             readiness_command=readiness_command,
             simslim_profile=simslim_profile,
         )
-        if not readiness["ready"]:
+        if not readiness.ready:
             raise SimctlError(
-                f"Provisioned clone {clone_udid} failed post-clone readiness: {readiness.get('error')}"
+                f"Provisioned clone {clone_udid} failed post-clone readiness: {readiness.error}"
             )
 
         return {
@@ -273,7 +273,7 @@ def provision_clone(
             "source_udid": source_udid,
             "used_simslim": used_simslim,
             "reinstalled_bundle": reinstalled_bundle,
-            "readiness": readiness,
+            "readiness": readiness.to_dict(),
         }
     finally:
         if clone_booted:
