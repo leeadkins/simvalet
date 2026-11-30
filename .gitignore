@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# macOS & Editors
+.DS_Store
+._*
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local runtime state safety net (runtime state belongs in ~/Library/Application Support/simvalet/)
+state.db
+state.db-shm
+state.db-wal
+simvalet.sock
+simvaletd.pid
+simvaletd.lock
+simvaletd.log
+waiters/
+
+# Environment / secrets
+.env
+.env.*
