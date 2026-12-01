@@ -12,6 +12,7 @@ import asyncio
 import fcntl
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import signal
 import sys
@@ -59,7 +60,12 @@ class SimvaletDaemon:
         self.logger = logging.getLogger(f"simvaletd.{paths.home}")
         self.logger.setLevel(logging.INFO)
         if not self.logger.handlers:
-            fh = logging.FileHandler(str(paths.log_path), encoding="utf-8")
+            fh = RotatingFileHandler(
+                str(paths.log_path),
+                maxBytes=2_000_000,
+                backupCount=3,
+                encoding="utf-8",
+            )
             fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
             self.logger.addHandler(fh)
 

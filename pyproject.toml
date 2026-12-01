@@ -24,6 +24,11 @@ classifiers = [
   "Topic :: Software Development :: Testing",
 ]
 
+[project.urls]
+Homepage = "https://github.com/leeadkins/simvalet"
+Repository = "https://github.com/leeadkins/simvalet"
+Issues = "https://github.com/leeadkins/simvalet/issues"
+
 [project.scripts]
 simvalet = "simvalet.cli:main"
 simvaletd = "simvalet.daemon:main"

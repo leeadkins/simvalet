@@ -477,6 +477,96 @@ wait
         finally:
             h_all.stop()
 
+    def test_list_available_pool_add_by_name_and_empty_pool_error(self) -> None:
+        paths = SimvaletPaths(self.root / "discover_home")
+        simctl = ControlledSimctl(
+            [
+                SimDevice("UDID-UNIQ", "Unique Sim", "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "Shutdown", True),
+                SimDevice("UDID-DUP-1", "Dup Sim", "com.apple.CoreSimulator.SimRuntime.iOS-26-5", "Shutdown", True),
+                SimDevice("UDID-DUP-2", "Dup Sim", "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "Shutdown", True),
+            ],
+            boot_delay=0.01,
+        )
+        harness = DaemonHarness(paths, SimvaletConfig(sweeper_interval_sec=1.0), simctl)
+        harness.start()
+        try:
+            # Empty pool gives clear ERR_POOL_EMPTY onboarding hint
+            j_empty = send_request(paths.socket_path, "join", {"tags": ["staging"], "wake_kind": "none"})
+            self.assertFalse(j_empty["ok"])
+            self.assertEqual(j_empty["error"]["code"], "ERR_POOL_EMPTY")
+            self.assertIn("simvalet list --available", j_empty["error"]["message"])
+
+            # list --available shows all available host simulators with registered=False
+            avail_before = send_request(paths.socket_path, "list", {"available": True})["result"]["available_devices"]
+            self.assertEqual(len(avail_before), 3)
+            self.assertTrue(all(not d["registered"] for d in avail_before))
+
+            # pool add by unique name resolves cleanly to UDID-UNIQ
+            added = send_request(paths.socket_path, "pool_add", {"udid": "Unique Sim", "tags": ["staging"]})
+            self.assertTrue(added["ok"], added)
+            self.assertEqual(added["result"]["device"]["udid"], "UDID-UNIQ")
+
+            # list --available now marks UDID-UNIQ as registered=True
+            avail_after = {
+                d["udid"]: d for d in send_request(paths.socket_path, "list", {"available": True})["result"]["available_devices"]
+            }
+            self.assertTrue(avail_after["UDID-UNIQ"]["registered"])
+            self.assertFalse(avail_after["UDID-DUP-1"]["registered"])
+
+            # Ambiguous name returns ERR_AMBIGUOUS_SIMULATOR with candidate matches
+            amb = send_request(paths.socket_path, "pool_add", {"udid": "Dup Sim", "tags": ["staging"]})
+            self.assertFalse(amb["ok"])
+            self.assertEqual(amb["error"]["code"], "ERR_AMBIGUOUS_SIMULATOR")
+            self.assertEqual(len(amb["error"]["details"]["matches"]), 2)
+
+            # Formatter renders available list cleanly without "(memory free: None%)"
+            rendered = fmt.format_list({"available_devices": list(avail_after.values()), "host_booted_count": 0, "max_booted_devices": 3})
+            self.assertIn("Available simulators (3):", rendered)
+            self.assertIn("[in pool]", rendered)
+            self.assertNotIn("None%", rendered)
+        finally:
+            harness.stop()
+
+    def test_daemon_restart_rotating_log_and_launchd_path(self) -> None:
+        from logging.handlers import RotatingFileHandler
+        import plistlib
+        from simvalet.launchd import build_launchd_plist
+
+        # 1. RotatingFileHandler on daemon logger
+        paths_log = SimvaletPaths(self.root / "rot_home")
+        simctl = ControlledSimctl([], boot_delay=0.01)
+        d = SimvaletDaemon(paths=paths_log, simctl=simctl)
+        try:
+            rot_handlers = [h for h in d.logger.handlers if isinstance(h, RotatingFileHandler)]
+            self.assertEqual(len(rot_handlers), 1)
+            self.assertEqual(rot_handlers[0].maxBytes, 2_000_000)
+            self.assertEqual(rot_handlers[0].backupCount, 3)
+        finally:
+            d.db.close()
+
+        # 2. launchd plist preserves user PATH + ~/.local/bin + ~/.opencode/bin without duplicates
+        plist_bytes = build_launchd_plist(paths_log, user_path="/opt/custom/bin:/usr/bin:/opt/custom/bin")
+        parsed = plistlib.loads(plist_bytes)
+        path_entries = parsed["EnvironmentVariables"]["PATH"].split(":")
+        self.assertIn("/opt/custom/bin", path_entries)
+        self.assertIn(f"{Path.home()}/.local/bin", path_entries)
+        self.assertIn(f"{Path.home()}/.opencode/bin", path_entries)
+        self.assertEqual(len(path_entries), len(set(path_entries)))
+
+        # 3. Real CLI `simvalet daemon restart --json` cleanly swaps PIDs
+        paths_cli = SimvaletPaths(self.root / "restart_cli_home")
+        env = os.environ.copy()
+        env["SIMVALET_HOME"] = str(paths_cli.home)
+        bin_path = str(Path(__file__).resolve().parent.parent / "bin" / "simvalet")
+        try:
+            s1 = json.loads(subprocess.check_output([bin_path, "daemon", "start", "--json"], env=env, text=True))
+            s2 = json.loads(subprocess.check_output([bin_path, "daemon", "restart", "--json"], env=env, text=True))
+            self.assertTrue(s2["running"])
+            self.assertEqual(s2["previous_pid"], s1["pid"])
+            self.assertNotEqual(s2["pid"], s1["pid"])
+        finally:
+            subprocess.run([bin_path, "daemon", "stop", "--json"], env=env, capture_output=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -279,21 +279,23 @@ class RPCRouter:
         return {"ticket": ticket.to_dict()}
 
     async def _rpc_list(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        del params
+        include_available = bool(params.get("available", False))
         live_devices = await asyncio.to_thread(self.simctl.list_devices)
         live_by_udid = {d.udid: d for d in live_devices}
         booted_udids = sorted(d.udid for d in live_devices if d.state in ("Booted", "Booting"))
         mem_free = await asyncio.to_thread(self.simctl.get_memory_pressure_free_pct)
 
+        registered = self.db.list_devices()
+        registered_udids = {dev.udid for dev in registered}
         pool_devices = []
-        for dev in self.db.list_devices():
+        for dev in registered:
             live = live_by_udid.get(dev.udid)
             d_dict = dev.to_dict()
             d_dict["sim_state"] = live.state if live else "Missing"
             d_dict["is_available"] = live.is_available if live else False
             pool_devices.append(d_dict)
 
-        return {
+        result: Dict[str, Any] = {
             "devices": pool_devices,
             "tickets": [t.to_dict() for t in self.db.list_tickets(states=["queued", "preparing", "ready"])],
             "leases": [l.to_dict() for l in self.db.list_leases(active_only=True)],
@@ -302,6 +304,19 @@ class RPCRouter:
             "max_booted_devices": self.config.max_booted_devices,
             "memory_pressure_free_pct": mem_free,
         }
+        if include_available:
+            result["available_devices"] = [
+                {
+                    "udid": d.udid,
+                    "name": d.name,
+                    "runtime": d.runtime,
+                    "state": d.state,
+                    "registered": d.udid in registered_udids,
+                }
+                for d in live_devices
+                if d.is_available
+            ]
+        return result
 
     async def _rpc_preview(self, params: Dict[str, Any]) -> Dict[str, Any]:
         lease_id = str(params["lease_id"])
@@ -327,7 +342,7 @@ class RPCRouter:
         return res
 
     async def _rpc_pool_add(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        udid = str(params["udid"])
+        raw_selector = str(params["udid"]).strip()
         tags = canonical_tags(params.get("tags") or [])
         bundle_id = str(params.get("bundle_id") or self.config.default_bundle_id)
         explicit_rule = params.get("readiness_rule")
@@ -339,9 +354,27 @@ class RPCRouter:
             readiness_rule = self.config.default_readiness_rule
         force = bool(params.get("force", False))
 
-        live = await asyncio.to_thread(self.simctl.get_device, udid)
-        if not live or not live.is_available:
-            raise SimvaletError("ERR_SIMULATOR_NOT_FOUND", f"Simulator {udid} not found or unavailable")
+        all_live = await asyncio.to_thread(self.simctl.list_devices)
+        available = [d for d in all_live if d.is_available]
+        live = next((d for d in available if d.udid == raw_selector), None)
+        if live is None:
+            by_name = [d for d in available if d.name == raw_selector]
+            if len(by_name) == 1:
+                live = by_name[0]
+            elif len(by_name) > 1:
+                matches = [{"udid": d.udid, "name": d.name, "runtime": d.runtime} for d in by_name]
+                choices = ", ".join(f"{m['udid']} ({m['runtime'].split('.')[-1]})" for m in matches)
+                raise SimvaletError(
+                    "ERR_AMBIGUOUS_SIMULATOR",
+                    f"Multiple simulators named '{raw_selector}' exist; pass an exact UDID: {choices}",
+                    details={"matches": matches},
+                )
+        if not live:
+            raise SimvaletError(
+                "ERR_SIMULATOR_NOT_FOUND",
+                f"Simulator '{raw_selector}' not found or unavailable (run `simvalet list --available`)",
+            )
+        udid = live.udid
 
         probe_fn = self._online_readiness_fn if live.state == "Booted" else self._offline_readiness_fn
         probe = _readiness_to_dict(

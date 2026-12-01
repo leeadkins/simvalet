@@ -22,19 +22,25 @@ Do not use it to build apps, create blank simulators, or edit repo config. Never
 `simvalet` manages only explicitly registered simulators. A normal caller should not register devices on its own. If the pool is empty or has no device with the tags you need, report that to the owner; if you have authority to manage the pool, use these commands:
 
 ```sh
+# List all available host simulators (shows which are already in the pool)
+simvalet list --available --json
+
 # Inspect simulator availability, boot headroom, and optional simslim status
 simvalet doctor --udid <UDID> --json
 
-# Register prepared simulators with the tags callers will request
-simvalet pool add <UDID> --tag staging --tag ios27 --json
+# Register prepared simulators (by UDID or unique simulator name)
+simvalet pool add <UDID_OR_NAME> --tag staging --tag ios27 --json
 
 # Optional: verify an app bundle is installed and isolated when booted
-simvalet pool add <UDID> --tag staging --bundle-id com.example.app --json
+simvalet pool add <UDID_OR_NAME> --tag staging --bundle-id com.example.app --json
 
 # Manage pool membership
 simvalet pool disable <UDID>
 simvalet pool enable <UDID>
 simvalet pool rm <UDID>
+
+# Restart daemon after editing ~/Library/Application Support/simvalet/config.toml
+simvalet daemon restart --json
 
 # Rare: provision a new pool slot from a shut-down prepared source
 simvalet pool clone <SOURCE_UDID> --name "Pool Slot 3" --tag staging --bundle-id com.example.app --register --json

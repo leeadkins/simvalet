@@ -113,6 +113,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--devices", action="store_true", help="Show registered pool devices only")
     p_list.add_argument("--queue", action="store_true", help="Show waiting/preparing/ready queue only")
     p_list.add_argument("--leases", action="store_true", help="Show active leases only")
+    p_list.add_argument(
+        "--available",
+        action="store_true",
+        help="Show all available host simulators from simctl (useful before `pool add`)",
+    )
     _add_json(p_list)
 
     # preview
@@ -136,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     pool_sub = p_pool.add_subparsers(dest="pool_cmd", required=True)
 
     p_padd = pool_sub.add_parser("add", help="Register an already-prepared simulator into the pool")
-    p_padd.add_argument("udid", help="Simulator UDID")
+    p_padd.add_argument("udid", metavar="UDID_OR_NAME", help="Simulator UDID or unique simulator name")
     p_padd.add_argument("--tag", action="append", default=[], help="Device tag (repeatable)")
     p_padd.add_argument(
         "--bundle-id", help="Optional app bundle ID to verify installation & clone isolation"
@@ -191,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("status", "Check whether simvaletd is running"),
         ("start", "Start simvaletd in the background"),
         ("stop", "Stop simvaletd cleanly"),
+        ("restart", "Restart simvaletd cleanly (reloads config.toml)"),
         ("launchd-plist", "Print optional launchd user agent XML plist"),
     ):
         dp = d_sub.add_parser(name, help=h)

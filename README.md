@@ -1,60 +1,97 @@
 # simvalet
 
+[![CI](https://github.com/leeadkins/simvalet/actions/workflows/ci.yml/badge.svg)](https://github.com/leeadkins/simvalet/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 `simvalet` is a local macOS iOS Simulator queue, exclusive lease broker, and cross-client wake daemon (`simvaletd`).
 
-When multiple agents, scripts, or workflows share a finite set of already-prepared iOS Simulators on one Mac, `simvalet` turns simulator contention into an explicit FIFO queue: callers join and get a ticket immediately, get woken when a matching simulator is booted and ready, hold it under an exclusive fenced lease, and release it for warm handoff to the next waiter.
+## Why simvalet?
+
+When multiple AI coding agents, scripts, or test runs share one Mac, iOS Simulators break down in two ways:
+1. **Prepared simulators are finite** (signed-in accounts, seeded app state, specific device types), and concurrent callers stomp on each other when driving the same simulator.
+2. **Booting too many simulators thrashes CPU and swap**, even on 64 GB Apple Silicon Macs.
+
+`simvalet` turns simulator contention into a clean FIFO queue: callers join and get a ticket immediately, get woken when a matching simulator is booted and ready, hold it under an exclusive fenced lease, and release it for warm handoff to the next waiter.
 
 `simvalet` is strictly simulator tooling — it has **no** git, worktree, or repository integration, never edits project config files, never touches unmanaged simulators, and never stores credentials.
 
 ## Requirements
 
 - macOS with Xcode Command Line Tools (`xcrun simctl`)
-- Python 3.9+ (uses system `/usr/bin/python3` with zero third-party dependencies)
+- Python 3.9+ (zero third-party runtime dependencies)
 - Optional: [`simslim`](https://github.com/mobai-app/simslim), [`serve-sim`](https://www.npmjs.com/package/serve-sim), and Tailscale (for remote previews)
 
-## Quick Start
-
-Install with `pip` / `pipx`, or symlink `./bin/simvalet` onto your `PATH` (uses system `/usr/bin/python3` with zero third-party dependencies):
+## Install
 
 ```sh
-# Option A: zero-install symlink
-ln -sfn /path/to/simvalet/bin/simvalet ~/.local/bin/simvalet
+# Option A: install directly from GitHub with pipx or uv
+pipx install git+https://github.com/leeadkins/simvalet.git
+# or: uv tool install git+https://github.com/leeadkins/simvalet.git
 
-# Option B: install via pipx / pip
-pipx install .
+# Option B: clone and symlink onto PATH (zero Python packaging step)
+git clone https://github.com/leeadkins/simvalet.git
+ln -sfn "$PWD/simvalet/bin/simvalet" ~/.local/bin/simvalet
+ln -sfn "$PWD/simvalet/bin/simvaletd" ~/.local/bin/simvaletd
 ```
 
 `simvaletd` starts automatically on demand. All commands support `--json`.
 
-### 1. Register Prepared Simulators
-
-`simvalet` only manages simulators you explicitly enroll. Unmanaged simulators (including user Xcode simulators) are never modified or shut down, though **all** booted simulators on the Mac count against `max_booted_devices` (default `3`).
+## 60-Second Walkthrough
 
 ```sh
-# Inspect simulator availability, boot headroom, and optional tools
-simvalet doctor --udid <UDID> --json
+# 1. See available simulators on this Mac
+simvalet list --available
 
-# Register prepared simulators with whatever tags your callers use
-simvalet pool add <UDID_1> --tag staging --tag ios27 --json
-simvalet pool add <UDID_2> --tag staging --tag ios27 --json
+# 2. Register prepared simulators into the pool (by UDID or unique simulator name)
+simvalet pool add "iPhone 16 Pro" --tag staging --tag ios27
+# -> Added 11111111-... (iPhone 16 Pro) tags=['ios27', 'staging'] ready=True
 
-# Manage pool membership
-simvalet pool disable <UDID_1>
-simvalet pool enable <UDID_1>
-simvalet pool rm <UDID_1>
+# 3. Join the FIFO queue — returns a ticket immediately
+simvalet join --tag staging --caller my-agent --json
+# -> { "ticket_id": "tkt_a1b2c3d4e5f60718", "seq": 1, "position": 1, "state": "queued", ... }
+
+# 4. Wait (or receive an async wake via Orca / Claude Code / Codex / OpenCode) and claim
+simvalet wait tkt_a1b2c3d4e5f60718 --json
+simvalet claim tkt_a1b2c3d4e5f60718 --json
+# -> { "lease_id": "lse_9f8e7d6c5b4a3210", "udid": "11111111-...", "fence_token": 1, "expires_at": ... }
+
+# 5. Drive the leased simulator explicitly by UDID, renew if needed, then release
+xcrun simctl launch 11111111-... com.example.app
+simvalet renew lse_9f8e7d6c5b4a3210 --fence 1 --ttl 900
+simvalet release lse_9f8e7d6c5b4a3210 --fence 1
 ```
 
-#### Readiness Checks
+## Pool Management & Readiness
+
+`simvalet` manages only simulators you explicitly enroll. Unmanaged simulators (including user Xcode simulators) are never modified or shut down, though **all** booted simulators on the Mac count against `max_booted_devices` (default `3`).
+
+```sh
+simvalet list --available                          # List all host simulators from simctl
+simvalet doctor --udid <UDID> --json               # Inspect availability, headroom, optional simslim
+simvalet pool add <UDID_OR_NAME> --tag staging     # Enroll simulator into pool
+simvalet pool disable <UDID>                       # Pause new assignments to a simulator
+simvalet pool enable <UDID>                        # Re-enable a simulator
+simvalet pool rm <UDID>                            # Remove from active pool (preserves lease history)
+```
+
+### Readiness Checks
 
 By default, readiness is **boot-level (`boot`)**:
 - **Offline (`pool add` / `doctor`):** simulator exists and `isAvailable == true` in `xcrun simctl`, plus optional `simslim doctor` if installed.
 - **Online (before handoff):** `xcrun simctl bootstatus <udid>` exits `0`, plus optional `simslim doctor` if installed.
 
-Two optional, user-controlled extensions are supported without baking app logic into `simvalet`:
+Two optional, user-controlled extensions are available without baking app logic into `simvalet`:
 - **App installation & clone isolation (`--bundle-id <id>`):** verifies the app bundle and data container exist, and (when booted) asserts `get_app_container` paths contain `/Devices/<UDID>/`.
-- **Custom readiness hook (`readiness_command` in `config.toml`):** runs your own local script with `SIMVALET_UDID`, `SIMVALET_STATE`, `SIMVALET_TIER`, and `SIMVALET_BUNDLE_ID` in the environment (exit `0` = ready).
+- **Custom readiness hook (`readiness_command` in `config.toml`):** runs your own local executable with `SIMVALET_UDID`, `SIMVALET_STATE`, `SIMVALET_TIER`, and `SIMVALET_BUNDLE_ID` in the environment (exit `0` = ready):
 
-#### Provisioning Clones (Admin-Only)
+```sh
+#!/usr/bin/env bash
+# Example readiness_command script outside any repo
+[[ "$SIMVALET_TIER" == "offline" ]] && exit 0
+xcrun simctl get_app_container "$SIMVALET_UDID" com.example.app data >/dev/null
+```
+
+### Provisioning Clones (Admin-Only)
 
 Cloning is never performed on lease. To provision a new pool slot from a **shut-down** prepared simulator:
 
@@ -64,31 +101,7 @@ simvalet pool clone <SOURCE_UDID> --name "Pool Slot 3" --tag staging --bundle-id
 
 When `--bundle-id` is supplied, `simvalet` boots the clone, re-installs the app bundle onto the clone (avoiding the CoreSimulator stale-source-UDID container bug), verifies `/Devices/<CLONE_UDID>/` container isolation, and shuts the clone down. Prefers `simslim clone` when `simslim` is installed, falling back to `xcrun simctl clone`.
 
-### 2. Join, Claim, Renew, Release
-
-```sh
-# Join the FIFO queue (returns immediately with a ticket)
-simvalet join --tag staging --caller my-session --json
-
-# Claim a ready ticket -> returns lease_id, udid, fence_token, expires_at
-simvalet claim <TICKET_ID> --json
-
-# Extend an active lease (stale fence tokens return ERR_STALE_FENCE)
-simvalet renew <LEASE_ID> --fence <N> --ttl 900 --json
-
-# Release early (keeps device booted for warm handoff to the next matching waiter)
-simvalet release <LEASE_ID> --fence <N> --json
-
-# Cancel a waiting or unclaimed ticket
-simvalet cancel <TICKET_ID> --json
-
-# Inspect pool devices, active leases, queue, and global boot headroom
-simvalet list --json
-```
-
-Pass the returned `udid` explicitly to `xcrun simctl`, `xcodebuild -destination id=<UDID>`, or your UI automation tool rather than mutating project config files.
-
-### 3. Pinning vs. Soft Affinity
+## Pinning vs. Soft Affinity
 
 - **Default (unpinned):** Strict FIFO (`seq ASC`) with soft affinity by opaque `--caller <key>`. If the caller's last device is idle, it is preferred; if busy, another matching idle device is assigned immediately (no starvation).
 - **Pinned (`--pin <UDID>`):** Waits exclusively for `<UDID>` and never accepts a substitute. Waits indefinitely by default, or expires when given an explicit `--deadline <seconds>`:
@@ -98,7 +111,7 @@ simvalet join --pin <UDID> --json                # wait indefinitely
 simvalet join --pin <UDID> --deadline 300 --json # give up after 300s
 ```
 
-### 4. Cross-Client Wake Adapters
+## Cross-Client Wake Adapters
 
 Pass `--wake <kind:target>` on `join` (or omit inside Orca to auto-detect from environment variables):
 
@@ -107,15 +120,53 @@ Pass `--wake <kind:target>` on `join` (or omit inside Orca to auto-detect from e
 | **Orca Chat** | `orca_chat:<session_id>` *(auto-detected)* | `orca orchestration send --to "orca_session_id:<id>" --type status ...` |
 | **Orca Terminal** | `orca_term:<term_handle>` *(auto-detected)* | `orca orchestration send --to "<term_handle>" --type status ...` |
 | **Orca Worker** | `orca_dispatch:<dispatch_id>` *(auto-detected)* | `orca orchestration send --to "dispatch:<id>" --type status ...` |
-| **Claude Code (Hook)** | `claude_hook` | Zero-flag `PostToolUse` hook (`hooks/claude-async-rewake.sh`) with `"async": true, "asyncRewake": true`; waits over the daemon socket and exits `2` with the payload on stderr |
+| **Claude Code (Hook)** | `claude_hook` | Zero-flag `PostToolUse` hook (`hooks/claude-async-rewake.sh`) with `"async": true, "asyncRewake": true`; exits `2` with payload on stderr |
 | **Claude Code (Channel)** | `claude_channel:<name>` | Stateless stdio MCP bridge (`simvalet mcp --channel <name>`) emitting `notifications/claude/channel` |
 | **Codex** | `codex_queue:<thread_id>` | `codex queue --thread <id> --message ... --resume` |
 | **OpenCode** | `opencode_run:<session_id>` | `opencode run --session <id> "..."` |
 | **Universal Waiter** | `waiter:<path>` or `none` | `simvalet wait <ticket_id> [--timeout <sec>] [--result-file <path>]`, or `--detach-waiter` on `join` |
 
-Any failed external wake automatically writes a fallback JSON file to `~/Library/Application Support/simvalet/waiters/<ticket_id>.json` so assignments are never lost.
+Failed external wakes retry with bounded exponential backoff (`5s`, `15s`, `45s`) and **immediately** write an atomic fallback JSON file to `~/Library/Application Support/simvalet/waiters/<ticket_id>.json` so assignments are never lost.
 
-### 5. Preview Handoff
+### Claude Code Setup Snippets
+
+**Zero-flag `asyncRewake` hook (`~/.claude/settings.json`):**
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/simvalet/hooks/claude-async-rewake.sh",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 3600
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+**Optional MCP channel bridge (`--channels server:simvalet`):**
+
+```json
+{
+  "mcpServers": {
+    "simvalet": {
+      "command": "simvalet",
+      "args": ["mcp", "--channel", "default"]
+    }
+  }
+}
+```
+
+## Preview Handoff
 
 ```sh
 # Local serve-sim preview bound to 127.0.0.1
@@ -125,9 +176,9 @@ simvalet preview <LEASE_ID> --fence <N> --json
 simvalet preview <LEASE_ID> --fence <N> --remote --json
 ```
 
-Remote previews bind strictly to the Mac's Tailscale IPv4 address (never `0.0.0.0`, never LAN fallback, never `--allow-exec`). The per-session `#token=` URL is returned once directly to the caller, never stored in SQLite or logs, and the preview process is terminated automatically when the lease ends.
+Remote previews bind strictly to the Mac's Tailscale IPv4 address (never `0.0.0.0`, never LAN fallback, never `--allow-exec`). The per-session `#token=` URL is returned once directly to the caller, never stored in SQLite or logs, and the entire preview process group is terminated automatically when the lease ends.
 
-### 6. Optional `simslim` Integration
+## Optional `simslim` Integration
 
 `simslim` is detected in `PATH` at runtime and is completely optional:
 
@@ -135,30 +186,58 @@ Remote previews bind strictly to the Mac's Tailscale IPv4 address (never `0.0.0.
 - `simvalet` never auto-slims a leased device and never runs `simslim watch` mid-lease.
 - When absent, plain `xcrun simctl` works without error and `simvalet doctor` prints an optional install hint (`brew install mobai-app/tap/simslim`).
 
-## State, Configuration & Recovery
+## Configuration, State & Recovery
 
 All runtime state lives outside every git repository in `~/Library/Application Support/simvalet/` (override via `SIMVALET_HOME` or `--home`):
 
-- `state.db` — SQLite WAL store (`devices`, `tickets`, `leases`, `affinity`)
+- `state.db` — SQLite WAL store with `PRAGMA user_version` migrations
 - `simvalet.sock` — Unix domain socket (`0600`)
-- `config.toml` — Daemon settings (`max_booted_devices = 3`, `max_concurrent_boots = 1`, `memory_pressure_min_free_pct = 25`, `default_lease_ttl_sec = 900`, `default_claim_deadline_sec = 120`, `idle_shutdown_policy = "owned"` [`"owned"` | `"never"` | `"all_pool"`], `idle_shutdown_grace_sec = 60`, optional `default_bundle_id`, `readiness_command`, `simslim_profile`)
-
-By default (`idle_shutdown_policy = "owned"`), `simvalet` only auto-shuts down idle pool simulators that `simvalet` itself booted; simulators you booted manually are left running. Set `idle_shutdown_policy = "never"` to disable automatic idle shutdown completely, or `"all_pool"` to shut down any idle registered pool device after the grace period.
-- `simvaletd.lock`, `simvaletd.pid`, `simvaletd.log`
+- `config.toml` — Daemon configuration (auto-created with defaults on first run)
+- `simvaletd.lock`, `simvaletd.pid`, `simvaletd.log` (rotating, 2 MB × 3 backups)
 - `waiters/<ticket_id>.json`
+
+### `config.toml` Reference
+
+| Key | Default | Description |
+|---|---|---|
+| `max_booted_devices` | `3` | Global cap across **all** booted simulators on the Mac (including unmanaged ones) |
+| `max_concurrent_boots` | `1` | Serialized `simctl boot` transitions |
+| `memory_pressure_min_free_pct` | `25` | Pause new boots if macOS `memory_pressure` free % drops below this (`0` disables) |
+| `default_lease_ttl_sec` | `900` | Default lease duration in seconds (renewable via `simvalet renew`) |
+| `default_claim_deadline_sec` | `120` | Time to claim a `ready` ticket before it expires and returns to the pool |
+| `idle_shutdown_policy` | `"owned"` | `"owned"` (only shut down simulators `simvalet` booted), `"never"` (never auto-shut down), or `"all_pool"` |
+| `idle_shutdown_grace_sec` | `60` | Idle grace period before shutting down eligible simulators |
+| `sweeper_interval_sec` | `2.0` | Expiry/retry sweep cadence (idle-aware: skips `simctl` polling when pool is idle) |
+| `idle_reconcile_interval_sec` | `60.0` | Slow background `simctl` reconcile interval while idle |
+| `device_retry_cooldown_sec` | `30` | Cooldown before retrying a transiently failed simulator |
+| `wake_max_attempts` | `3` | Maximum wake publish attempts before relying solely on the fallback waiter file |
+| `default_bundle_id` | `""` | Optional default bundle ID for installation & clone-isolation checks |
+| `default_readiness_rule` | `"boot"` | Default readiness mode (`"boot"` or `"app_installed"`) |
+| `readiness_command` | `""` | Optional path to a user-owned readiness check script |
+| `simslim_profile` | `""` | Optional path to a `simslim` JSON profile |
+
+### Daemon Commands
 
 ```sh
 simvalet daemon status --json
 simvalet daemon start --json
 simvalet daemon stop --json
-simvalet daemon launchd-plist   # Optional ~/Library/LaunchAgents/com.simvalet.daemon.plist
+simvalet daemon restart --json         # Clean restart (reloads config.toml)
+simvalet daemon launchd-plist          # Optional ~/Library/LaunchAgents/com.simvalet.daemon.plist
 ```
 
-On startup after a restart or reboot, `simvaletd` acquires an exclusive `flock`, reconciles SQLite state against `xcrun simctl list devices -j`, re-queues interrupted boot preparations, reaps expired leases/deadlines, preserves active leases on healthy devices, and retries undelivered wakes.
+On startup after a restart or reboot, `simvaletd` acquires an exclusive kernel `flock`, runs any pending SQLite migrations, reconciles against `xcrun simctl list devices -j`, re-queues interrupted boot preparations, reaps expired leases/deadlines, preserves active leases on healthy devices, and retries undelivered wakes.
+
+## Architecture
+
+- `simvalet/store/` — Single-writer SQLite WAL store (`schema.py`, `devices.py`, `queue.py`, `leases.py`) with versioned migrations and typed dataclasses (`models.py`)
+- `simvalet/daemon.py` — Thin coordinator wiring `RPCRouter` (`rpc.py`), `BootScheduler` (`scheduler.py`), `LeaseSweeper` (`sweeper.py`), `EventBus` (`event_bus.py`), and `PreviewManager` (`preview.py`)
+- `simvalet/wake.py` — Extensible `WakeAdapter` registry + atomic fallback result files
+- `simvalet/cli/` — Argument parser (`parser.py`), daemon RPC commands (`commands.py`), and output formatters (`formatters.py`)
 
 ## Agent Skill
 
-An agent skill definition ships in [`skills/simvalet/SKILL.md`](skills/simvalet/SKILL.md). Symlink it into your agent's skill directory if desired:
+An agent skill definition ships in [`skills/simvalet/SKILL.md`](skills/simvalet/SKILL.md):
 
 ```sh
 ln -sfn /path/to/simvalet/skills/simvalet ~/.agents/skills/simvalet
@@ -168,7 +247,7 @@ ln -sfn ../../.agents/skills/simvalet ~/.claude/skills/simvalet
 ## Running Tests
 
 ```sh
-/usr/bin/python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
 ```
 
 ## License

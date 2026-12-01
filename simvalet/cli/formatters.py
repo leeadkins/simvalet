@@ -54,10 +54,20 @@ def format_wait(d: Dict[str, Any]) -> str:
 def format_list(d: Dict[str, Any]) -> str:
     lines = []
     if "host_booted_count" in d:
-        lines.append(
-            f"Host booted simulators: {d['host_booted_count']}/{d['max_booted_devices']} "
-            f"(memory free: {d.get('memory_pressure_free_pct')}%)"
+        mem_str = (
+            f" (memory free: {d['memory_pressure_free_pct']}%)"
+            if d.get("memory_pressure_free_pct") is not None
+            else ""
         )
+        lines.append(
+            f"Host booted simulators: {d['host_booted_count']}/{d['max_booted_devices']}{mem_str}"
+        )
+    if "available_devices" in d:
+        lines.append(f"Available simulators ({len(d['available_devices'])}):")
+        for dev in d["available_devices"]:
+            rt = str(dev.get("runtime", "")).split(".")[-1]
+            reg = " [in pool]" if dev.get("registered") else ""
+            lines.append(f"  - {dev['udid']}  {dev['name']} ({rt}) [{dev['state']}]{reg}")
     if "devices" in d:
         lines.append(f"Pool devices ({len(d['devices'])}):")
         for dev in d["devices"]:

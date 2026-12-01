@@ -287,9 +287,15 @@ def cmd_wait(args: argparse.Namespace, paths: SimvaletPaths) -> int:
 
 
 def cmd_list(args: argparse.Namespace, paths: SimvaletPaths) -> int:
-    res = _rpc(paths, "list", {})
-    if args.devices:
+    res = _rpc(paths, "list", {"available": bool(args.available)})
+    if args.available:
         out: Any = {
+            "available_devices": res.get("available_devices", []),
+            "host_booted_count": res["host_booted_count"],
+            "max_booted_devices": res["max_booted_devices"],
+        }
+    elif args.devices:
+        out = {
             "devices": res["devices"],
             "host_booted_count": res["host_booted_count"],
             "max_booted_devices": res["max_booted_devices"],
@@ -382,6 +388,23 @@ def cmd_doctor(args: argparse.Namespace, paths: SimvaletPaths) -> int:
     return 0 if res.get("ok") else 1
 
 
+def _stop_daemon(paths: SimvaletPaths) -> Dict[str, Any]:
+    if not _is_daemon_alive(paths):
+        return {"running": False, "stopped": False}
+    res = _rpc(paths, "shutdown_daemon", {}, auto_start=False)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and _is_daemon_alive(paths):
+        time.sleep(0.1)
+    if paths.pid_path.exists():
+        try:
+            pid = int(paths.pid_path.read_text(encoding="utf-8").strip())
+            os.kill(pid, signal.SIGTERM)
+        except Exception:
+            pass
+    res["stopped"] = not _is_daemon_alive(paths)
+    return res
+
+
 def cmd_daemon(args: argparse.Namespace, paths: SimvaletPaths) -> int:
     if args.daemon_cmd == "status":
         if _is_daemon_alive(paths):
@@ -404,22 +427,22 @@ def cmd_daemon(args: argparse.Namespace, paths: SimvaletPaths) -> int:
         return 0
 
     if args.daemon_cmd == "stop":
-        if not _is_daemon_alive(paths):
-            res = {"running": False, "stopped": False}
+        res = _stop_daemon(paths)
+        if not res.get("stopped") and not res.get("running"):
             _emit(res, args.json, lambda _: "simvaletd is not running")
-            return 0
-        res = _rpc(paths, "shutdown_daemon", {}, auto_start=False)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and _is_daemon_alive(paths):
-            time.sleep(0.1)
-        if paths.pid_path.exists():
-            try:
-                pid = int(paths.pid_path.read_text(encoding="utf-8").strip())
-                os.kill(pid, signal.SIGTERM)
-            except Exception:
-                pass
-        res["stopped"] = not _is_daemon_alive(paths)
-        _emit(res, args.json, lambda d: f"simvaletd stopped={d['stopped']}")
+        else:
+            _emit(res, args.json, lambda d: f"simvaletd stopped={d['stopped']}")
+        return 0
+
+    if args.daemon_cmd == "restart":
+        prev = _stop_daemon(paths)
+        started = _start_daemon_background(paths)
+        started["previous_pid"] = prev.get("pid")
+        _emit(
+            started,
+            args.json,
+            lambda d: f"simvaletd restarted (pid={d['pid']}, previous_pid={d.get('previous_pid')}, socket={d['socket']})",
+        )
         return 0
 
     if args.daemon_cmd == "launchd-plist":

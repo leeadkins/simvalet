@@ -87,6 +87,11 @@ class QueueStoreMixin:
                 devices = conn.execute(
                     "SELECT tags_json FROM devices WHERE enabled = 1 AND archived_at IS NULL"
                 ).fetchall()
+                if not devices:
+                    raise SimvaletError(
+                        "ERR_POOL_EMPTY",
+                        "No simulators are registered in the pool yet. Run `simvalet list --available` and `simvalet pool add <UDID_OR_NAME> --tag ...` first.",
+                    )
                 matching = [d for d in devices if req_tags.issubset(set(json.loads(d["tags_json"])))]
                 if not matching:
                     raise SimvaletError(
