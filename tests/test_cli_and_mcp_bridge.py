@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -194,6 +196,145 @@ class TestCLIAndMCPBridge(unittest.TestCase):
             check=False,
         )
         self.assertEqual(p_daemon.returncode, 0, p_daemon.stderr)
+
+    def test_run_command_env_placeholder_passthrough_and_release_on_failure(self) -> None:
+        self.assertEqual(self._cli("pool", "add", "POOL-A", "--tag", "staging", "--json").returncode, 0)
+
+        script = (
+            "import json, os, sys; "
+            "print(json.dumps({"
+            "'argv': sys.argv[1:], "
+            "'udid': os.environ['SIMVALET_UDID'], "
+            "'lease_id': os.environ['SIMVALET_LEASE_ID'], "
+            "'fence': os.environ['SIMVALET_FENCE_TOKEN'], "
+            "'ticket': os.environ['SIMVALET_TICKET_ID']"
+            "}))"
+        )
+        p = self._cli(
+            "run",
+            "--tag",
+            "staging",
+            "--",
+            sys.executable,
+            "-c",
+            script,
+            "--json",
+            "id={udid}",
+            '{"keep": 1}',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["udid"], "POOL-A")
+        self.assertEqual(out["argv"], ["--json", "id=POOL-A", '{"keep": 1}'])
+        self.assertTrue(out["lease_id"].startswith("lse_"))
+        self.assertTrue(out["ticket"].startswith("tkt_"))
+        self.assertEqual(int(out["fence"]), 1)
+
+        # Lease must be released automatically
+        leases = json.loads(self._cli("list", "--leases", "--json").stdout)["leases"]
+        self.assertEqual(leases, [])
+
+        # Failing command preserves exit code and still releases lease
+        fail = self._cli("run", "--tag", "staging", "--", sys.executable, "-c", "import sys; sys.exit(42)")
+        self.assertEqual(fail.returncode, 42)
+        leases = json.loads(self._cli("list", "--leases", "--json").stdout)["leases"]
+        self.assertEqual(leases, [])
+
+        # Missing executable returns 127 and still releases lease
+        missing = self._cli("run", "--tag", "staging", "--", "/nonexistent/simvalet_test_binary_xyz")
+        self.assertEqual(missing.returncode, 127)
+        leases = json.loads(self._cli("list", "--leases", "--json").stdout)["leases"]
+        self.assertEqual(leases, [])
+
+        # Usage errors
+        bad = self._cli("run", "--tag", "staging", "--ticket", "tkt_deadbeef", "--", "echo", "hi")
+        self.assertNotEqual(bad.returncode, 0)
+        empty = self._cli("run", "--tag", "staging")
+        self.assertNotEqual(empty.returncode, 0)
+
+    def test_run_auto_renew_ticket_handoff_and_sigterm_cancel(self) -> None:
+        self.assertEqual(self._cli("pool", "add", "POOL-A", "--tag", "staging", "--json").returncode, 0)
+
+        # 1. Background heartbeat renews a short 2s lease across a 2.6s command
+        p_long = self._cli(
+            "run",
+            "--tag",
+            "staging",
+            "--ttl",
+            "2",
+            "--",
+            sys.executable,
+            "-c",
+            "import os, time; time.sleep(2.6); print(os.environ['SIMVALET_UDID'])",
+        )
+        self.assertEqual(p_long.returncode, 0, p_long.stderr)
+        self.assertEqual(p_long.stdout.strip(), "POOL-A")
+        self.assertEqual(json.loads(self._cli("list", "--leases", "--json").stdout)["leases"], [])
+
+        # 2. --ticket handoff: hold POOL-A, enqueue ticket 2, run --ticket, then release holder 1
+        j1 = json.loads(self._cli("join", "--tag", "staging", "--wake", "none", "--auto-claim", "--json").stdout)
+        w1 = json.loads(self._cli("wait", j1["ticket_id"], "--timeout", "5", "--json").stdout)
+        j2 = json.loads(self._cli("join", "--tag", "staging", "--wake", "none", "--json").stdout)
+
+        run2 = subprocess.Popen(
+            [
+                SIMVALET_BIN,
+                "run",
+                "--ticket",
+                j2["ticket_id"],
+                "--",
+                sys.executable,
+                "-c",
+                "import os; print('handoff:' + os.environ['SIMVALET_UDID'])",
+            ],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.25)
+        self.assertEqual(
+            self._cli("release", w1["lease_id"], "--fence", str(w1["fence_token"]), "--json").returncode,
+            0,
+        )
+        out2, err2 = run2.communicate(timeout=10)
+        self.assertEqual(run2.returncode, 0, err2)
+        self.assertEqual(out2.strip(), "handoff:POOL-A")
+        self.assertEqual(json.loads(self._cli("list", "--leases", "--json").stdout)["leases"], [])
+
+        # 3. SIGTERM while queued cancels the owned ticket cleanly
+        j3 = json.loads(self._cli("join", "--tag", "staging", "--wake", "none", "--auto-claim", "--json").stdout)
+        w3 = json.loads(self._cli("wait", j3["ticket_id"], "--timeout", "5", "--json").stdout)
+
+        run_wait = subprocess.Popen(
+            [SIMVALET_BIN, "run", "--tag", "staging", "--", "echo", "should-not-run"],
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        # Wait until queued ticket appears in daemon
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            tickets = json.loads(self._cli("list", "--queue", "--json").stdout)["tickets"]
+            if len(tickets) >= 1:
+                break
+            time.sleep(0.05)
+        self.assertGreaterEqual(len(tickets), 1)
+
+        run_wait.send_signal(signal.SIGTERM)
+        out_w, _ = run_wait.communicate(timeout=5)
+        self.assertNotEqual(run_wait.returncode, 0)
+        self.assertEqual(out_w.strip(), "")
+        # Owned queued ticket was canceled on SIGTERM
+        remaining_q = json.loads(self._cli("list", "--queue", "--json").stdout)["tickets"]
+        self.assertEqual(remaining_q, [])
+
+        # Release holder 3 cleanly
+        self.assertEqual(
+            self._cli("release", w3["lease_id"], "--fence", str(w3["fence_token"]), "--json").returncode,
+            0,
+        )
 
 
 if __name__ == "__main__":

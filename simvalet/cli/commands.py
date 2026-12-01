@@ -10,9 +10,10 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import SimvaletPaths
 from ..launchd import build_launchd_plist
@@ -220,70 +221,296 @@ def cmd_cancel(args: argparse.Namespace, paths: SimvaletPaths) -> int:
     return 0
 
 
-def cmd_wait(args: argparse.Namespace, paths: SimvaletPaths) -> int:
+def _wait_for_ticket_event(
+    paths: SimvaletPaths, ticket_id: str, timeout_sec: Optional[int] = None
+) -> Tuple[str, Dict[str, Any]]:
     if not _is_daemon_alive(paths):
         _start_daemon_background(paths)
 
-    deadline = (time.monotonic() + float(args.timeout)) if args.timeout is not None else None
+    deadline = (time.monotonic() + float(timeout_sec)) if timeout_sec is not None else None
     while True:
         remaining = None
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                payload = {
-                    "code": "ERR_TIMEOUT",
-                    "message": f"Timed out waiting for ticket {args.ticket_id}",
-                    "ticket_id": args.ticket_id,
-                }
-                if args.json:
-                    print(json.dumps(payload))
-                else:
-                    print(payload["message"], file=sys.stderr)
-                return 124
+                return (
+                    "timeout",
+                    {
+                        "code": "ERR_TIMEOUT",
+                        "message": f"Timed out waiting for ticket {ticket_id}",
+                        "ticket_id": ticket_id,
+                    },
+                )
 
         try:
             for msg in subscribe_events(
                 paths.socket_path,
-                {"kind": "ticket", "ticket_id": args.ticket_id},
+                {"kind": "ticket", "ticket_id": ticket_id},
                 timeout=remaining,
             ):
-                evt = msg.get("event")
+                evt = str(msg.get("event") or "")
                 data = msg.get("data") or {}
                 if evt == "error":
                     raise CLIError(data.get("code", "ERR_WAIT"), data.get("message", "Wait error"))
-                if evt in ("ticket_ready", "ticket_claimed"):
-                    if args.result_file:
-                        write_result_file_atomic(Path(args.result_file).expanduser(), data)
-                    if args.exit_code_2:
-                        print(json.dumps(data), file=sys.stderr)
-                        return 2
-                    _emit(data, args.json, fmt.format_wait)
-                    return 0
-                if evt in ("ticket_canceled", "ticket_expired", "ticket_failed", "ticket_released"):
-                    if args.result_file:
-                        write_result_file_atomic(Path(args.result_file).expanduser(), data)
-                    _emit(data, args.json)
-                    return 1
+                if evt in (
+                    "ticket_ready",
+                    "ticket_claimed",
+                    "ticket_canceled",
+                    "ticket_expired",
+                    "ticket_failed",
+                    "ticket_released",
+                ):
+                    return (evt, data)
         except socket.timeout:
-            payload = {
-                "code": "ERR_TIMEOUT",
-                "message": f"Timed out waiting for ticket {args.ticket_id}",
-                "ticket_id": args.ticket_id,
-            }
-            if args.json:
-                print(json.dumps(payload))
-            else:
-                print(payload["message"], file=sys.stderr)
-            return 124
+            return (
+                "timeout",
+                {
+                    "code": "ERR_TIMEOUT",
+                    "message": f"Timed out waiting for ticket {ticket_id}",
+                    "ticket_id": ticket_id,
+                },
+            )
         except (ConnectionRefusedError, FileNotFoundError, SocketProtocolError):
             if deadline is not None and time.monotonic() >= deadline:
-                return 124
+                return (
+                    "timeout",
+                    {
+                        "code": "ERR_TIMEOUT",
+                        "message": f"Timed out waiting for ticket {ticket_id}",
+                        "ticket_id": ticket_id,
+                    },
+                )
             time.sleep(0.3)
             if not _is_daemon_alive(paths):
                 try:
                     _start_daemon_background(paths)
                 except Exception:
                     pass
+
+
+def cmd_wait(args: argparse.Namespace, paths: SimvaletPaths) -> int:
+    evt, data = _wait_for_ticket_event(paths, args.ticket_id, timeout_sec=args.timeout)
+    if evt == "timeout":
+        if args.json:
+            print(json.dumps(data))
+        else:
+            print(data["message"], file=sys.stderr)
+        return 124
+    if evt in ("ticket_ready", "ticket_claimed"):
+        if args.result_file:
+            write_result_file_atomic(Path(args.result_file).expanduser(), data)
+        if args.exit_code_2:
+            print(json.dumps(data), file=sys.stderr)
+            return 2
+        _emit(data, args.json, fmt.format_wait)
+        return 0
+    if args.result_file:
+        write_result_file_atomic(Path(args.result_file).expanduser(), data)
+    _emit(data, args.json)
+    return 1
+
+
+def _resolve_run_command(cmd_args: List[str], udid: str, lease_id: str, fence_token: int) -> List[str]:
+    fence_str = str(fence_token)
+    return [
+        arg.replace("{udid}", udid)
+        .replace("{lease_id}", lease_id)
+        .replace("{fence_token}", fence_str)
+        for arg in cmd_args
+    ]
+
+
+def cmd_run(args: argparse.Namespace, paths: SimvaletPaths) -> int:
+    raw_cmd = list(args.cmd or [])
+    if raw_cmd and raw_cmd[0] == "--":
+        raw_cmd = raw_cmd[1:]
+    if not raw_cmd:
+        raise CLIError(
+            "ERR_USAGE",
+            "Missing command. Usage: simvalet run [--tag TAG | --pin UDID | --ticket ID] -- <command> [args...]",
+        )
+    if args.ticket and (args.tag or args.pin):
+        raise CLIError("ERR_USAGE", "--ticket cannot be combined with --tag or --pin")
+
+    ticket_id: Optional[str] = args.ticket
+    owned_ticket = False
+    lease_id: Optional[str] = None
+    fence_token: Optional[int] = None
+    proc: Optional[subprocess.Popen] = None
+    interrupted_sig: Optional[int] = None
+    stop_renew = threading.Event()
+    renew_thread: Optional[threading.Thread] = None
+
+    is_main_thread = threading.current_thread() is threading.main_thread()
+    prev_sigint = signal.getsignal(signal.SIGINT) if is_main_thread else None
+    prev_sigterm = signal.getsignal(signal.SIGTERM) if is_main_thread else None
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        nonlocal interrupted_sig
+        interrupted_sig = signum
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.send_signal(signum)
+            except OSError:
+                pass
+            return
+        raise KeyboardInterrupt()
+
+    if is_main_thread:
+        signal.signal(signal.SIGINT, _on_signal)
+        signal.signal(signal.SIGTERM, _on_signal)
+
+    try:
+        if ticket_id is None:
+            joined = _rpc(
+                paths,
+                "join",
+                {
+                    "tags": args.tag or [],
+                    "pinned_udid": args.pin,
+                    "deadline_sec": args.deadline,
+                    "caller_key": args.caller,
+                    "requester_label": args.label,
+                    "ttl_sec": args.ttl,
+                    "auto_claim": False,
+                    "wake_kind": "none",
+                    "wake_target": None,
+                },
+            )
+            ticket_id = str(joined["ticket_id"])
+            owned_ticket = True
+
+        evt, data = _wait_for_ticket_event(paths, ticket_id, timeout_sec=args.timeout)
+        if evt == "timeout":
+            if owned_ticket:
+                try:
+                    _rpc(paths, "cancel", {"ticket_id": ticket_id}, auto_start=False, timeout=5.0)
+                except Exception:
+                    pass
+            if args.json:
+                print(json.dumps(data))
+            else:
+                print(data["message"], file=sys.stderr)
+            return 124
+
+        if evt not in ("ticket_ready", "ticket_claimed"):
+            if args.json:
+                print(json.dumps(data))
+            else:
+                print(
+                    f"Ticket {ticket_id} ended with {evt}: {data.get('error') or data.get('state') or ''}",
+                    file=sys.stderr,
+                )
+            return 1
+
+        if evt == "ticket_ready":
+            claimed = _rpc(
+                paths,
+                "claim",
+                {
+                    "ticket_id": ticket_id,
+                    "ttl_sec": args.ttl,
+                    "holder_pid": os.getpid(),
+                },
+            )
+            lease_id = str(claimed["lease_id"])
+            udid = str(claimed["udid"])
+            fence_token = int(claimed["fence_token"])
+            expires_at = int(claimed["expires_at"])
+        else:
+            lease_id = str(data["lease_id"])
+            udid = str(data["udid"])
+            fence_token = int(data["fence_token"])
+            expires_at = int(data.get("expires_at") or (int(time.time()) + int(args.ttl or 900)))
+
+        # Background lease heartbeat so long commands (e.g. xcodebuild test) never expire mid-run.
+        effective_ttl = int(args.ttl) if args.ttl is not None else max(2, expires_at - int(time.time()))
+        renew_interval = max(0.5, effective_ttl * 0.5)
+
+        def _renew_loop() -> None:
+            assert lease_id is not None and fence_token is not None
+            while not stop_renew.wait(renew_interval):
+                try:
+                    _rpc(
+                        paths,
+                        "renew",
+                        {
+                            "lease_id": lease_id,
+                            "fence_token": fence_token,
+                            "ttl_sec": effective_ttl,
+                        },
+                        auto_start=False,
+                        timeout=10.0,
+                    )
+                except CLIError as exc:
+                    if exc.code in ("ERR_STALE_FENCE", "ERR_LEASE_INACTIVE", "ERR_NOT_FOUND"):
+                        return
+                except Exception:
+                    pass
+
+        renew_thread = threading.Thread(target=_renew_loop, name="simvalet-run-renew", daemon=True)
+        renew_thread.start()
+
+        resolved_cmd = _resolve_run_command(raw_cmd, udid=udid, lease_id=lease_id, fence_token=fence_token)
+        child_env = os.environ.copy()
+        child_env["SIMVALET_UDID"] = udid
+        child_env["SIMVALET_LEASE_ID"] = lease_id
+        child_env["SIMVALET_FENCE_TOKEN"] = str(fence_token)
+        child_env["SIMVALET_TICKET_ID"] = ticket_id
+
+        try:
+            proc = subprocess.Popen(resolved_cmd, env=child_env)
+        except FileNotFoundError as exc:
+            print(f"simvalet run: command not found: {resolved_cmd[0]} ({exc})", file=sys.stderr)
+            return 127
+
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except KeyboardInterrupt:
+                if proc.poll() is None:
+                    try:
+                        proc.send_signal(interrupted_sig or signal.SIGINT)
+                    except OSError:
+                        pass
+
+        if rc < 0:
+            return 128 + (-rc)
+        return int(rc)
+
+    except KeyboardInterrupt:
+        if owned_ticket and ticket_id is not None and lease_id is None:
+            try:
+                _rpc(paths, "cancel", {"ticket_id": ticket_id}, auto_start=False, timeout=5.0)
+            except Exception:
+                pass
+        return 128 + (interrupted_sig or signal.SIGINT)
+    finally:
+        stop_renew.set()
+        if renew_thread is not None:
+            renew_thread.join(timeout=2.0)
+        if lease_id is not None and fence_token is not None:
+            try:
+                _rpc(
+                    paths,
+                    "release",
+                    {
+                        "lease_id": lease_id,
+                        "fence_token": fence_token,
+                        "shutdown": bool(args.shutdown),
+                    },
+                    auto_start=False,
+                    timeout=15.0,
+                )
+            except Exception as exc:
+                print(
+                    f"simvalet run: warning: failed to release lease {lease_id}: {exc}",
+                    file=sys.stderr,
+                )
+        if is_main_thread and prev_sigint is not None and prev_sigterm is not None:
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def cmd_list(args: argparse.Namespace, paths: SimvaletPaths) -> int:
@@ -469,6 +696,7 @@ COMMAND_HANDLERS = {
     "release": cmd_release,
     "cancel": cmd_cancel,
     "wait": cmd_wait,
+    "run": cmd_run,
     "list": cmd_list,
     "preview": cmd_preview,
     "pool": cmd_pool,

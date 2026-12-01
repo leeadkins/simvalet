@@ -56,20 +56,24 @@ simvalet list --available
 simvalet pool add "iPhone 16 Pro" --tag staging --tag ios27
 # -> Added 11111111-... (iPhone 16 Pro) tags=['ios27', 'staging'] ready=True
 
-# 3. Join the FIFO queue — returns a ticket immediately
+# 3a. One-shot command (joins, waits, claims, auto-renews, and always releases on exit)
+simvalet run --tag staging --caller my-agent -- \
+  xcodebuild test -scheme MyApp -destination 'id={udid}'
+
+# 3b. Or explicit multi-step lease flow (for interactive UI driving or async queued waits)
 simvalet join --tag staging --caller my-agent --json
 # -> { "ticket_id": "tkt_a1b2c3d4e5f60718", "seq": 1, "position": 1, "state": "queued", ... }
 
-# 4. Wait (or receive an async wake via Orca / Claude Code / Codex / OpenCode) and claim
 simvalet wait tkt_a1b2c3d4e5f60718 --json
 simvalet claim tkt_a1b2c3d4e5f60718 --json
 # -> { "lease_id": "lse_9f8e7d6c5b4a3210", "udid": "11111111-...", "fence_token": 1, "expires_at": ... }
 
-# 5. Drive the leased simulator explicitly by UDID, renew if needed, then release
 xcrun simctl launch 11111111-... com.example.app
 simvalet renew lse_9f8e7d6c5b4a3210 --fence 1 --ttl 900
 simvalet release lse_9f8e7d6c5b4a3210 --fence 1
 ```
+
+`simvalet run` also accepts `--pin <UDID>` and `--ticket <TICKET_ID>` (to claim and auto-release an already-joined ticket after an async wake), substitutes `{udid}` / `{lease_id}` / `{fence_token}` in arguments, and exports `SIMVALET_UDID`, `SIMVALET_LEASE_ID`, `SIMVALET_FENCE_TOKEN`, and `SIMVALET_TICKET_ID` to the child process.
 
 ## Pool Management & Readiness
 

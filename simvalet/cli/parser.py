@@ -108,6 +108,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_json(p_wait)
 
+    # run
+    p_run = sub.add_parser(
+        "run",
+        help="Lease a simulator, run one command with $SIMVALET_UDID/{udid}, and always release on exit",
+    )
+    p_run.add_argument(
+        "--tag", action="append", default=[], help="Required device tag (repeatable, AND semantics)"
+    )
+    p_run.add_argument(
+        "--pin", metavar="UDID", help="Hard-pin to an exact simulator UDID (never substitutes)"
+    )
+    p_run.add_argument(
+        "--ticket",
+        metavar="TICKET_ID",
+        help="Wait for and claim an existing ticket instead of joining a new one",
+    )
+    p_run.add_argument(
+        "--deadline", type=int, help="Optional queue wait deadline in seconds when joining"
+    )
+    p_run.add_argument(
+        "--timeout", type=int, help="Timeout in seconds while waiting for a device (exits 124)"
+    )
+    p_run.add_argument("--caller", metavar="KEY", help="Opaque caller key for soft device affinity")
+    p_run.add_argument("--label", help="Human-readable non-secret label for this request")
+    p_run.add_argument("--ttl", type=int, help="Lease TTL in seconds (auto-renewed while running)")
+    p_run.add_argument(
+        "--shutdown", action="store_true", help="Shut down simulator immediately upon release"
+    )
+    p_run.add_argument(
+        "cmd",
+        nargs=argparse.REMAINDER,
+        help="Command to execute (prefix with --, e.g. -- xcodebuild test -destination id={udid})",
+    )
+    _add_json(p_run)
+
     # list
     p_list = sub.add_parser("list", help="List pool devices, active leases, queue, and global boot budget")
     p_list.add_argument("--devices", action="store_true", help="Show registered pool devices only")

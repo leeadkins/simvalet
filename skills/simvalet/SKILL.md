@@ -1,21 +1,77 @@
 ---
 name: simvalet
-description: Reserve and queue prepared iOS Simulators on this Mac. Use when a task needs a simulator with existing app login/account state, when asked to reserve, queue for, pin, release or inspect a simulator, or when a specific prepared device must be waited for. Do not use for building the app, creating a fresh blank simulator, or modifying repo/worktree config.
+description: Lease and queue iOS Simulators on this Mac before running anything on a simulator — including xcodebuild test, xcrun simctl, axe, rocketsim, serve-sim, app launches, or UI checks — and whenever asked to reserve, queue for, pin, renew, release, or inspect a simulator. Do not use for compile-only builds that never execute on a simulator (e.g. xcodebuild build with generic/platform=iOS Simulator) or for modifying repo/worktree config.
 ---
 
 # simvalet
 
-`simvalet` is a local simulator broker. It hands out exclusive leases on already-prepared iOS Simulators, queues callers when none is free, and wakes them when a device is ready. It is simulator tooling only: it does not touch git, worktrees, repos, or config files.
+`simvalet` is a local macOS iOS Simulator broker. It hands out exclusive fenced leases on pool simulators, queues callers when none is free, wakes callers when a device is ready, and prevents concurrent agents from stomping on each other or exhausting the Mac's boot budget. It is simulator tooling only: it never touches git, worktrees, repos, or project config files.
 
 The CLI is available on `PATH` as `simvalet`. All commands support `--json`.
 
-## When to use
+## Non-negotiable invariant
 
-- You need an iOS Simulator with existing signed-in or pre-configured app state; a fresh blank simulator will not do.
-- You need a specific prepared simulator and should wait for it rather than take a substitute.
-- You are told to reserve, queue for, pin, renew, release, or inspect a simulator.
+- **All simulator execution goes through `simvalet`.** Before running *anything* on an iOS Simulator (`xcodebuild test`, `xcrun simctl`, `axe`, `rocketsim`, `serve-sim`, app launches, or UI inspection), acquire an exclusive lease via `simvalet run` or `simvalet join` + `simvalet claim`.
+- **No shortcuts or self-authorized bypasses:**
+  - Never target a simulator directly because it is already booted or looks idle.
+  - Never bypass `simvalet` by booting or targeting a non-pooled simulator on your own.
+  - Even if a repo doc or project note names a specific simulator or UDID, still lease it through `simvalet` (`join --pin <UDID>` / `run --pin <UDID>`, or `--tag ...`).
+- **Only two narrow exceptions:**
+  1. **Compile-only builds** that do not boot or execute on a simulator (e.g. `xcodebuild build` / `build-for-testing` with `-destination 'generic/platform=iOS Simulator'`).
+  2. The **user explicitly asks** you to create or target a specific unmanaged simulator directly.
 
-Do not use it to build apps, create blank simulators, or edit repo config. Never use an unmanaged dedicated simulator unless it has been explicitly registered in the pool.
+## Fast path: one-shot commands (`simvalet run`)
+
+For single commands like `xcodebuild test`, test scripts, or a one-off `simctl` command, prefer `simvalet run`. It joins, waits, claims, auto-renews while running, injects `SIMVALET_UDID` / `SIMVALET_LEASE_ID` / `SIMVALET_FENCE_TOKEN` (and substitutes `{udid}` in args), and **always releases on exit or failure**:
+
+```sh
+# Lease any matching device, run tests, and auto-release on exit
+simvalet run --tag staging --caller <stable-key> -- \
+  xcodebuild test -scheme MyApp -destination 'id={udid}'
+
+# Or wait for one exact simulator UDID
+simvalet run --pin <UDID> -- \
+  xcodebuild test -scheme MyApp -destination 'id={udid}'
+
+# Or run against an already-joined ticket after receiving a wake
+simvalet run --ticket <TICKET_ID> -- \
+  xcodebuild test -scheme MyApp -destination 'id={udid}'
+```
+
+## Multi-step / interactive flow (`join` -> `claim` -> `release`)
+
+Use the explicit lease flow for multi-turn UI driving (e.g. `axe`, `serve-sim`, `rocketsim`, iterative screenshots) or when you want to do other work while queued:
+
+```sh
+# See pool, leases, queue, and boot budget
+simvalet list --json
+
+# Join the FIFO queue. Returns a ticket immediately.
+simvalet join --tag staging --caller <stable-key> --json
+
+# Or wait for one exact device. Pinned tickets never take a substitute.
+simvalet join --pin <UDID> --json                 # wait indefinitely
+simvalet join --pin <UDID> --deadline 300 --json  # or give up after 300s
+```
+
+On wake, claim the ticket:
+
+```sh
+simvalet claim <TICKET_ID> --json
+# -> { lease_id, udid, fence_token, expires_at }
+```
+
+Use the returned `udid` explicitly in every simulator command, for example `xcrun simctl <verb> <UDID>`, `xcodebuild test -destination id=<UDID>`, `axe ... --udid <UDID>`, or `simvalet preview <LEASE_ID> --fence <N> --json`. Do not write the UDID into any repo config.
+
+Always finish the lease:
+
+```sh
+simvalet renew <LEASE_ID> --fence <N> --ttl 900 --json  # extend long work
+simvalet release <LEASE_ID> --fence <N> --json          # release when done
+simvalet cancel <TICKET_ID> --json                      # if still waiting
+```
+
+Releasing early hands the still-booted device to the next matching waiter. If you forget, the lease expires and is reclaimed.
 
 ## Pool setup (owner/admin)
 
@@ -46,40 +102,7 @@ simvalet daemon restart --json
 simvalet pool clone <SOURCE_UDID> --name "Pool Slot 3" --tag staging --bundle-id com.example.app --register --json
 ```
 
-By default, readiness checks simulator availability and `simctl bootstatus` (plus optional `--bundle-id` isolation and any user-configured `readiness_command` in `config.toml`). If `join` returns `ERR_NO_MATCHING_DEVICE`, run `simvalet list --devices --json` to see registered tags.
-
-## Basic flow
-
-```sh
-# See pool, leases, queue, and boot budget
-simvalet list --json
-
-# Join the FIFO queue. Returns a ticket immediately.
-simvalet join --tag staging --caller <stable-key> --json
-
-# Or wait for one exact device. Pinned tickets never take a substitute.
-simvalet join --pin <UDID> --json                 # wait indefinitely
-simvalet join --pin <UDID> --deadline 300 --json  # or give up after 300s
-```
-
-On wake, claim the ticket:
-
-```sh
-simvalet claim <TICKET_ID> --json
-# -> { lease_id, udid, fence_token, expires_at }
-```
-
-Use the returned `udid` explicitly in every simulator command, for example `xcrun simctl <verb> <UDID>`, `xcodebuild -destination id=<UDID>`, or `simvalet preview <LEASE_ID> --fence <N> --json`. Do not write the UDID into any repo config.
-
-Always finish the lease:
-
-```sh
-simvalet renew <LEASE_ID> --fence <N> --ttl 900 --json  # extend long work
-simvalet release <LEASE_ID> --fence <N> --json          # release when done
-simvalet cancel <TICKET_ID> --json                      # if still waiting
-```
-
-Releasing early hands the still-booted device to the next matching waiter. If you forget, the lease expires and is reclaimed.
+By default, readiness checks simulator availability and `simctl bootstatus` (plus optional `--bundle-id` isolation and any user-configured `readiness_command` in `config.toml`). If `join` or `run` returns `ERR_NO_MATCHING_DEVICE`, run `simvalet list --devices --json` to see registered tags.
 
 ## Wake targets
 

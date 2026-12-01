@@ -102,14 +102,17 @@ fi
 
 ## Step 4: Update Global Agent Memory / Instructions (Ask First)
 
-Installing the skill teaches agents *how* to use `simvalet`; adding a short global rule ensures agents actually *remember* to request a lease instead of grabbing a booted simulator directly.
+Installing the skill teaches agents *how* to use `simvalet`; adding a short global rule ensures agents actually *remember* to lease through `simvalet` instead of grabbing a booted simulator directly or bypassing the pool.
 
-Check which global agent instruction files exist on this Mac (for example `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, or your client's built-in memory). **Ask the user** if they want you to append the following concise rule (and which file/memory to update):
+Check which global agent instruction files exist on this Mac (for example `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.config/opencode/AGENTS.md`, or your client's built-in memory). **Ask the user** if they want you to append the following rule (and which file/memory to update):
 
 ```markdown
-## iOS Simulators (simvalet)
-- When a task needs a prepared iOS Simulator (signed-in account, seeded app state, or a specific device), use `simvalet` (`join` -> `claim` -> pass the leased UDID explicitly -> `release`) instead of driving a booted simulator directly.
-- Never use an unmanaged simulator when a leased pool device is expected, and never register, clone, or remove pool simulators without asking the user.
+## iOS Simulators (`simvalet`)
+- All iOS Simulator execution on this Mac — including `xcodebuild test`, `xcrun simctl`, `axe`, `rocketsim`, `serve-sim`, app launches, and UI checks — must hold an active `simvalet` lease (`simvalet run -- ...` for one-shot commands, or `simvalet join` -> `claim` -> explicit UDID -> `release` for multi-step sessions).
+- Never target a simulator directly because it is already booted or looks idle, and never bypass `simvalet` by booting or targeting a non-pooled simulator on your own.
+- Even if a repository doc or project note names a specific simulator or UDID, still lease it through `simvalet` (`--pin <UDID>` or `--tag ...`) before touching it.
+- Only two exceptions: compile-only builds that do not execute on a simulator (e.g. `xcodebuild build` with `-destination 'generic/platform=iOS Simulator'`), or when the user explicitly instructs you to target an unmanaged simulator directly.
+- Never register, clone, disable, or remove pool simulators without asking the user.
 ```
 
 Do not edit any instruction or memory file until the user confirms.
@@ -196,4 +199,4 @@ Report back concisely to the user with:
 - Where `simvalet` and `simvaletd` were installed
 - Where the `simvalet` skill (and any approved memory/instruction or Claude hook changes) were added
 - Which simulator(s) and tags are enrolled in the pool
-- A quick example command they or any agent can run next (for example: `simvalet join --tag <tag> --json`)
+- A quick example command they or any agent can run next (for example: `simvalet run --tag <tag> -- xcrun simctl get_app_container '{udid}' ...` or `simvalet join --tag <tag> --json`)
