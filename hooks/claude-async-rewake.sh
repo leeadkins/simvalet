@@ -36,7 +36,13 @@ while [[ -L "$SOURCE" ]]; do
   [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
 done
 SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-SIMVALET_BIN="${SIMVALET_BIN:-$SCRIPT_DIR/../bin/simvalet}"
+if [[ -z "${SIMVALET_BIN:-}" ]]; then
+  if [[ -x "$SCRIPT_DIR/../bin/simvalet" ]]; then
+    SIMVALET_BIN="$SCRIPT_DIR/../bin/simvalet"
+  else
+    SIMVALET_BIN="$(command -v simvalet || echo "$HOME/.local/bin/simvalet")"
+  fi
+fi
 PYTHON_BIN="${SIMVALET_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
 
 PARSED="$("$PYTHON_BIN" - "$HOOK_INPUT" <<'PY'

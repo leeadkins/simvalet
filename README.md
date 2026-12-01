@@ -21,12 +21,22 @@ When multiple AI coding agents, scripts, or test runs share one Mac, iOS Simulat
 - Python 3.9+ (zero third-party runtime dependencies)
 - Optional: [`simslim`](https://github.com/mobai-app/simslim), [`serve-sim`](https://www.npmjs.com/package/serve-sim), and Tailscale (for remote previews)
 
-## Install
+## Quick Setup with Your AI Agent
+
+Paste this into Claude Code, Codex, OpenCode, Orca, Cursor, or any coding agent to have it install `simvalet`, add the agent skill, update your global instructions/memory (with your approval), and help enroll your simulators:
+
+```text
+Read https://raw.githubusercontent.com/leeadkins/simvalet/main/INSTALL.md and follow it to set up simvalet on this Mac.
+```
+
+See [`INSTALL.md`](INSTALL.md) to review the exact steps first, or install manually below.
+
+## Manual Install
 
 ```sh
-# Option A: install directly from GitHub with pipx or uv
-pipx install git+https://github.com/leeadkins/simvalet.git
-# or: uv tool install git+https://github.com/leeadkins/simvalet.git
+# Option A: install directly from GitHub with uv or pipx
+uv tool install git+https://github.com/leeadkins/simvalet.git
+# or: pipx install git+https://github.com/leeadkins/simvalet.git
 
 # Option B: clone and symlink onto PATH (zero Python packaging step)
 git clone https://github.com/leeadkins/simvalet.git
@@ -237,11 +247,15 @@ On startup after a restart or reboot, `simvaletd` acquires an exclusive kernel `
 
 ## Agent Skill
 
-An agent skill definition ships in [`skills/simvalet/SKILL.md`](skills/simvalet/SKILL.md):
+An agent skill definition ships in [`skills/simvalet/SKILL.md`](skills/simvalet/SKILL.md) (and [`INSTALL.md`](INSTALL.md) automates installing it along with optional memory/hook setup):
 
 ```sh
+# Via skills CLI (works with uv/pipx installs too)
+npx skills add leeadkins/simvalet
+
+# Or symlink from a local clone
 ln -sfn /path/to/simvalet/skills/simvalet ~/.agents/skills/simvalet
-ln -sfn ../../.agents/skills/simvalet ~/.claude/skills/simvalet
+ln -sfn ~/.agents/skills/simvalet ~/.claude/skills/simvalet
 ```
 
 ## Running Tests
