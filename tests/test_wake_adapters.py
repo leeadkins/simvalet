@@ -12,11 +12,13 @@ from typing import List
 
 from simvalet.config import SimvaletPaths
 from simvalet.wake import (
+    ORCA_CALLER_ENV_VARS,
     WakeDispatcher,
     build_adapter_command,
     build_wake_payload,
     detect_wake_from_env,
     parse_wake_spec,
+    sanitized_wake_env,
 )
 
 
@@ -57,21 +59,26 @@ class TestWakeAdapters(unittest.TestCase):
         old_orca = os.environ.get("ORCA_CLI_COMMAND")
         os.environ["ORCA_CLI_COMMAND"] = "/custom/bin/orca"
         try:
-            # 1. Orca chat, term, dispatch (never terminal send!)
+            # 1. Orca chat, term, dispatch (never terminal send! always --from simvaletd & --type handoff)
             c_chat = build_adapter_command("orca_chat", "chat_42", self.payload)
-            self.assertEqual(c_chat[:4], ["/custom/bin/orca", "orchestration", "send", "--to"])
-            self.assertEqual(c_chat[4], "orca_session_id:chat_42")
+            self.assertEqual(
+                c_chat[:8],
+                ["/custom/bin/orca", "orchestration", "send", "--from", "simvaletd", "--to", "orca_session_id:chat_42", "--type"],
+            )
+            self.assertEqual(c_chat[8], "handoff")
             self.assertNotIn("terminal", c_chat)
 
             c_term = build_adapter_command("orca_term", "term_77", self.payload)
-            self.assertEqual(c_term[4], "term_77")
+            self.assertEqual(c_term[6], "term_77")
+            self.assertEqual(c_term[8], "handoff")
             self.assertNotIn("terminal", c_term)
 
             with self.assertRaises(ValueError):
                 build_adapter_command("orca_term", "orca_session_id:bad", self.payload)
 
             c_disp = build_adapter_command("orca_dispatch", "disp_1", self.payload)
-            self.assertEqual(c_disp[4], "dispatch:disp_1")
+            self.assertEqual(c_disp[6], "dispatch:disp_1")
+            self.assertEqual(c_disp[8], "handoff")
         finally:
             if old_orca is None:
                 os.environ.pop("ORCA_CLI_COMMAND", None)
@@ -136,6 +143,47 @@ class TestWakeAdapters(unittest.TestCase):
         self.assertEqual(parse_wake_spec("none"), ("none", None))
         with self.assertRaises(ValueError):
             parse_wake_spec("invalid_kind:xyz")
+
+    def test_sanitized_env_and_socket_waiter_deduplicates_external_wake(self) -> None:
+        dirty = {k: f"val_{k}" for k in ORCA_CALLER_ENV_VARS}
+        dirty["ORCA_CLI_COMMAND"] = "/Applications/Orca.app/Contents/Resources/bin/orca"
+        dirty["ORCA_USER_DATA_PATH"] = "/tmp/orca"
+        clean = sanitized_wake_env(dirty)
+        for k in ORCA_CALLER_ENV_VARS:
+            self.assertNotIn(k, clean)
+        self.assertEqual(clean["ORCA_CLI_COMMAND"], dirty["ORCA_CLI_COMMAND"])
+        self.assertEqual(clean["ORCA_USER_DATA_PATH"], dirty["ORCA_USER_DATA_PATH"])
+
+        # When a live `simvalet wait` socket subscriber is connected, skip duplicate external send
+        seen_cmds: List[List[str]] = []
+
+        def fake_runner(cmd: List[str], timeout: int) -> subprocess.CompletedProcess:
+            seen_cmds.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode=0, stdout="{}", stderr="")
+
+        ticket = dict(self.sample_ticket, wake_kind="orca_term", wake_target="term_live")
+        dispatcher_with_waiter = WakeDispatcher(
+            self.paths,
+            command_runner=fake_runner,
+            socket_waiter_count=lambda _tid: 1,
+        )
+        res = dispatcher_with_waiter.dispatch(ticket=ticket, device=self.sample_device)
+        self.assertTrue(res.delivered)
+        self.assertEqual(res.adapter, "orca_term:socket_waiter")
+        self.assertEqual(seen_cmds, [])
+
+        # When 0 socket waiters are connected, external Orca handoff send fires normally
+        dispatcher_no_waiter = WakeDispatcher(
+            self.paths,
+            command_runner=fake_runner,
+            socket_waiter_count=lambda _tid: 0,
+        )
+        res2 = dispatcher_no_waiter.dispatch(ticket=ticket, device=self.sample_device)
+        self.assertTrue(res2.delivered)
+        self.assertEqual(res2.adapter, "orca_term")
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertIn("--from", seen_cmds[0])
+        self.assertIn("handoff", seen_cmds[0])
 
 
 if __name__ == "__main__":

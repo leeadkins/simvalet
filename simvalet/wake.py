@@ -29,6 +29,27 @@ from .models import Device, Lease, Ticket, WakeResult
 
 WAKE_BACKOFF_SECONDS = (5, 15, 45)
 
+# Caller-scoped Orca identity variables that must not leak into the shared
+# background daemon or `--from simvaletd` wake commands (otherwise Orca rejects
+# `--from simvaletd` with `consumer_fenced` or binds wakes to one transient pane).
+ORCA_CALLER_ENV_VARS = (
+    "ORCA_AGENT_SESSION_ID",
+    "ORCA_TERMINAL_HANDLE",
+    "ORCA_STRUCTURED_SESSION",
+    "ORCA_DISPATCH_ID",
+    "ORCA_AGENT_SESSION_SPAWN_TOKEN",
+    "ORCA_PANE_KEY",
+    "ORCA_AGENT_PANE",
+)
+
+
+def sanitized_wake_env(base_env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+    """Return an environment with transient caller-session Orca vars stripped."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key in ORCA_CALLER_ENV_VARS:
+        env.pop(key, None)
+    return env
+
 
 def next_wake_backoff_sec(attempt_number: int) -> int:
     """Return exponential backoff delay in seconds for the given 1-based attempt."""
@@ -278,10 +299,12 @@ class _OrcaChatAdapter(WakeAdapter):
             resolve_orca_cli(),
             "orchestration",
             "send",
+            "--from",
+            "simvaletd",
             "--to",
             to_arg,
             "--type",
-            "status",
+            "handoff",
             "--subject",
             f"simvalet: ready ({payload['ticket_id']})",
             "--body",
@@ -302,10 +325,12 @@ class _OrcaTermAdapter(WakeAdapter):
             resolve_orca_cli(),
             "orchestration",
             "send",
+            "--from",
+            "simvaletd",
             "--to",
             wake_target,
             "--type",
-            "status",
+            "handoff",
             "--subject",
             f"simvalet: ready ({payload['ticket_id']})",
             "--body",
@@ -325,10 +350,12 @@ class _OrcaDispatchAdapter(WakeAdapter):
             resolve_orca_cli(),
             "orchestration",
             "send",
+            "--from",
+            "simvaletd",
             "--to",
             to_arg,
             "--type",
-            "status",
+            "handoff",
             "--subject",
             f"simvalet: ready ({payload['ticket_id']})",
             "--body",
@@ -463,6 +490,7 @@ class WakeDispatcher:
     def _default_run(cmd: List[str], timeout: int) -> subprocess.CompletedProcess:
         return subprocess.run(
             cmd,
+            env=sanitized_wake_env(),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -505,4 +533,13 @@ class WakeDispatcher:
                 error=f"Unsupported wake_kind: {wake_kind}",
                 fallback_result_file=ctx.ensure_fallback(),
             )
+        if not adapter.is_in_process and self._socket_waiter_count is not None:
+            waiters = self._socket_waiter_count(str(t["id"]))
+            if waiters > 0:
+                return WakeResult(
+                    delivered=True,
+                    adapter=f"{wake_kind}:socket_waiter",
+                    output=f"delivered to {waiters} live socket waiter(s); skipped duplicate {wake_kind} send",
+                    fallback_result_file=written_file,
+                )
         return adapter.deliver(ctx, wake_target)

@@ -131,9 +131,9 @@ Pass `--wake <kind:target>` on `join` (or omit inside Orca to auto-detect from e
 
 | Client | `--wake` Value | Delivery Mechanism |
 |---|---|---|
-| **Orca Chat** | `orca_chat:<session_id>` *(auto-detected)* | `orca orchestration send --to "orca_session_id:<id>" --type status ...` |
-| **Orca Terminal** | `orca_term:<term_handle>` *(auto-detected)* | `orca orchestration send --to "<term_handle>" --type status ...` |
-| **Orca Worker** | `orca_dispatch:<dispatch_id>` *(auto-detected)* | `orca orchestration send --to "dispatch:<id>" --type status ...` |
+| **Orca Chat** | `orca_chat:<session_id>` *(auto-detected)* | `orca orchestration send --from simvaletd --to "orca_session_id:<id>" --type handoff ...` |
+| **Orca Terminal** | `orca_term:<term_handle>` *(auto-detected)* | `orca orchestration send --from simvaletd --to "<term_handle>" --type handoff ...` |
+| **Orca Worker** | `orca_dispatch:<dispatch_id>` *(auto-detected)* | `orca orchestration send --from simvaletd --to "dispatch:<id>" --type handoff ...` |
 | **Claude Code (Hook)** | `claude_hook` | Zero-flag `PostToolUse` hook (`hooks/claude-async-rewake.sh`) with `"async": true, "asyncRewake": true`; exits `2` with payload on stderr |
 | **Claude Code (Channel)** | `claude_channel:<name>` | Stateless stdio MCP bridge (`simvalet mcp --channel <name>`) emitting `notifications/claude/channel` |
 | **Codex** | `codex_queue:<thread_id>` | `codex queue --thread <id> --message ... --resume` |

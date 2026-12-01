@@ -19,7 +19,12 @@ from ..config import SimvaletPaths
 from ..launchd import build_launchd_plist
 from ..mcp_channel import run_mcp_channel
 from ..protocol import SocketProtocolError, send_request, subscribe_events
-from ..wake import detect_wake_from_env, parse_wake_spec, write_result_file_atomic
+from ..wake import (
+    detect_wake_from_env,
+    parse_wake_spec,
+    sanitized_wake_env,
+    write_result_file_atomic,
+)
 from . import formatters as fmt
 
 
@@ -60,7 +65,7 @@ def _start_daemon_background(paths: SimvaletPaths, wait_sec: float = 5.0) -> Dic
         return resp["result"]
 
     paths.ensure_dirs()
-    env = _child_env(paths)
+    env = sanitized_wake_env(_child_env(paths))
     with paths.log_path.open("a", encoding="utf-8") as log_fh:
         subprocess.Popen(
             [sys.executable, "-m", "simvalet.daemon", "--home", str(paths.home)],

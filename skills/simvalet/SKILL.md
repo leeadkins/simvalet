@@ -119,6 +119,8 @@ Inside Orca, `join` auto-detects the agent handle. Elsewhere, pass one explicitl
 
 A failed external wake falls back to a result file under `~/Library/Application Support/simvalet/waiters/`, so the assignment is never lost.
 
+**Waiting vs. async wake:** You can either wait directly (`simvalet run -- ...` or `simvalet wait <TICKET_ID>`, both of which return directly over `simvaletd`'s Unix socket and suppress duplicate external wakes) **or** end your turn after `simvalet join` so your client (Orca, Claude hook/channel, Codex, OpenCode) can deliver the wake message. Do not `sleep` or poll while expecting an Orca wake message, because Orca delivers messages once your turn is idle.
+
 ## Local preferences (optional)
 
 If `~/.agents/preferences/simulator-work.md` exists on the machine, check it before choosing a tag, pin, or preview tool for user-local mappings and overrides (deliberately kept outside every repository). If no mapping exists and the caller gave no tag or pin, ask rather than guessing.
